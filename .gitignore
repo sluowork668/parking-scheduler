@@ -1,0 +1,37 @@
+# Virtual environment
+.venv/
+venv/
+
+# Secrets and local environment
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+credentials.json
+secrets.json
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Playwright saved login sessions and browser profiles
+.auth/
+playwright/.auth/
+browser_data/
+user_data/
+storage_state.json
+*storage_state*.json
+auth.json
+session.json
+
+# Screenshots that may show personal information
+screenshots/
+*.png
+*.jpg
+*.jpeg
+*.webp
+
+# macOS
+.DS_Store
