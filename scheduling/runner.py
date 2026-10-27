@@ -9,7 +9,7 @@ import fcntl
 from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from scheduling.executor import INTERRUPTED_NOTE, TaskExecutor, failure_note, format_execution_log
@@ -38,7 +38,12 @@ def run_due(
     now: datetime,
     log: Callable[[str], None] = print,
 ) -> RunReport:
-    """Dry-run each pending task whose scheduled time has passed."""
+    """Run each pending task whose scheduled time has passed.
+
+    The dry-run executor has no lateness limit, so a late task is still
+    logged once. An executor with max_lateness, such as browser preparation,
+    marks a later task failed and does not call it.
+    """
     if now.tzinfo is None or now.utcoffset() is None:
         raise ValidationError("The current time needs a timezone.")
     if not store.path.exists():
@@ -71,6 +76,16 @@ def _run_locked(
         if task is None:
             break
         started = task.started_at or now
+        limit = getattr(executor, "max_lateness", None)
+        if limit is not None and started - task.scheduled_at > limit:
+            note = _expired_note(limit)
+            try:
+                store.finish(task.id, status=FAILED, finished_at=now, note=note)
+            except SchedulingError:
+                pass
+            log(format_execution_log(task, started, FAILED, note))
+            failed += 1
+            continue
         try:
             note = executor.execute(task, started)
         except Exception as error:
@@ -90,6 +105,15 @@ def _run_locked(
             f"Succeeded: {succeeded}. Failed: {failed}. Interrupted: {interrupted}."
         )
     return RunReport(succeeded, failed, interrupted)
+
+
+def _expired_note(limit: timedelta) -> str:
+    """Explain that a late task was claimed and then not carried out."""
+    minutes = max(1, int(limit.total_seconds() // 60))
+    return (
+        f"EXPIRED: This task was more than {minutes} minutes late, "
+        "so it was not executed. No parking was purchased."
+    )
 
 
 def _record_failure(store: TaskStore, task_id: str, now: datetime, error: Exception) -> str:

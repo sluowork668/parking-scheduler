@@ -1,10 +1,11 @@
 """Carry out one saved task.
 
-A later browser executor can implement the same method. The only executor
-in this step is a dry run. It writes a log and does not open Passport,
-sign in, or pay.
+The dry run is the default. It writes a log and does not open Passport,
+sign in, or pay. Browser preparation is a separate executor. It is loaded
+only when a run asks for it, and the launchd agent never asks for it.
 """
 
+import importlib
 from datetime import datetime
 from typing import Protocol
 
@@ -44,12 +45,21 @@ class DryRunExecutor:
         return note
 
 
-def build_executor(name: str) -> TaskExecutor:
-    """Return the named executor. Only the dry run exists in this step."""
+def build_executor(name: str, *, allow_profile: bool = False) -> TaskExecutor:
+    """Return the named executor.
+
+    dry_run does not open Passport. browser is loaded only for an explicit
+    browser run. The caller has to opt in before this is used, and this
+    function does not install or change the launchd agent.
+    """
     if name == DryRunExecutor.name:
         return DryRunExecutor()
+    if name == "browser":
+        module = importlib.import_module("browser_executor")
+        return module.BrowserExecutor(allow_profile=allow_profile)
     raise SchedulingError(
-        "Only the dry_run executor is available. It does not open Passport or pay."
+        "Only the dry_run executor is available without a browser opt-in. "
+        "It does not open Passport or pay."
     )
 
 
@@ -93,9 +103,10 @@ def format_execution_log(
     status: str,
     note: str,
 ) -> str:
-    """Build the dry-run record. The vehicle is masked when it looks sensitive."""
+    """Build one execution record. The vehicle is masked when it looks sensitive."""
+    title = "Browser preparation" if task.executor == "browser" else "Dry run"
     lines = [
-        "Dry run",
+        title,
         f"  Task id: {task.id}",
         f"  Zone: {task.zone_number}",
         f"  Vehicle: {mask_vehicle(task.vehicle)}",
@@ -104,6 +115,11 @@ def format_execution_log(
         f"  Actual: {format_clock(started_at, task.timezone)}",
         f"  Status: {status}",
     ]
+    if task.executor == "browser":
+        if status == SUCCEEDED:
+            lines.append("  Result: prepared, not purchased")
+        else:
+            lines.append("  Result: not purchased")
     if task.executor:
         lines.append(f"  Executor: {task.executor}")
     lines.append(f"  Note: {note}")

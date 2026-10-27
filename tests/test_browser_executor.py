@@ -1,0 +1,660 @@
+"""Offline checks for browser preparation.
+
+These tests use a local HTML page or a fake browser. They do not open
+Passport, read the Keychain, use the saved browser profile, install a
+launch agent, or make a network request.
+"""
+
+import importlib.util
+from contextlib import contextmanager
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+from playwright.sync_api import Error, sync_playwright
+
+import browser_executor
+import parking
+import passport
+from browser_executor import (
+    AUTH_REQUIRED,
+    BROWSER_FAILURE,
+    CHECKOUT_MISMATCH,
+    PAYMENT_BOUNDARY,
+    PREPARED,
+    UNEXPECTED_LAYOUT,
+    VEHICLE_NOT_FOUND,
+    ZONE_NOT_FOUND,
+    BrowserExecutor,
+    PreparationError,
+    run_preparation,
+)
+from scheduling.cli import main as scheduling_main
+from scheduling.executor import DryRunExecutor, format_execution_log
+from scheduling.model import plan_task
+from scheduling.runner import run_due
+from scheduling.store import TaskStore
+
+ROOT = Path(__file__).resolve().parents[1]
+NOW = datetime(2026, 10, 26, 16, 0, tzinfo=timezone.utc)
+
+
+def _load_pages():
+    path = Path(__file__).with_name("test_parking_preparation.py")
+    spec = importlib.util.spec_from_file_location("parking_preparation_pages", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+PAGES = _load_pages()
+
+
+@pytest.fixture(scope="module")
+def browser():
+    with sync_playwright() as playwright:
+        chromium = playwright.chromium.launch(headless=True)
+        yield chromium
+        chromium.close()
+
+
+@pytest.fixture
+def page(browser):
+    tab = browser.new_page()
+    yield tab
+    tab.close()
+
+
+def _task(task_id: str = "browser-task", vehicle: str = "Blue Car", max_charge: str | None = None):
+    return plan_task(
+        zone_number="6840",
+        vehicle=vehicle,
+        duration_minutes=120,
+        when="2030-06-15 18:00",
+        timezone_name="America/New_York",
+        max_charge=max_charge,
+        now=NOW,
+        task_id=task_id,
+    )
+
+
+def _parking(vehicle: str = "Blue Car", minutes: int = 120, zone: str = "6840"):
+    return parking.ParkingTask(zone, vehicle, minutes)
+
+
+@contextmanager
+def _yield_page(page):
+    yield page
+
+
+def _add_duration_note(page, element_id: str, text: str) -> None:
+    page.evaluate(
+        """([elementId, text]) => {
+            const note = document.createElement("div");
+            note.id = elementId;
+            note.textContent = text;
+            document.getElementById("durationPickerPage").appendChild(note);
+        }""",
+        [element_id, text],
+    )
+
+
+def test_browser_executor_declares_a_lateness_limit() -> None:
+    assert BrowserExecutor.name == "browser"
+    assert BrowserExecutor.max_lateness == timedelta(minutes=15)
+    assert getattr(DryRunExecutor(), "max_lateness", None) is None
+
+
+def test_browser_log_masks_a_plate_and_names_preparation() -> None:
+    task = replace(_task(vehicle="ABC123"), executor="browser")
+
+    text = format_execution_log(
+        task,
+        task.scheduled_at,
+        "succeeded",
+        "PREPARED: Stopped before payment. No parking was purchased.",
+    )
+
+    assert text.startswith("Browser preparation")
+    assert "Result: prepared, not purchased" in text
+    assert "Vehicle: A****3" in text
+    assert "ABC123" not in text
+    assert "Dry run" not in text
+
+
+def test_executor_source_does_not_automate_login_or_payment() -> None:
+    source = (ROOT / "browser_executor.py").read_text()
+    for banned in ("login_if_needed", "keyring", "getpass", "storage_state", ".click("):
+        assert banned not in source
+
+
+def test_prepares_zone_vehicle_and_duration_without_paying(page, capsys) -> None:
+    PAGES.open_app(page)
+
+    report = run_preparation(page, _parking())
+
+    assert report.ok is True
+    assert report.code == PREPARED
+    assert "Duration is 120 minutes." in report.detail
+    assert "Stopped before payment." in report.detail
+    assert "No fee was shown" in report.detail
+    counts = PAGES.click_counts(page)
+    assert counts["vehicle"] == 1
+    assert counts["hourPlus"] == 2
+    PAGES.assert_payment_controls_untouched(counts)
+    assert "Next was not clicked." in capsys.readouterr().out
+
+
+def test_authentication_required_does_not_type_a_password(page) -> None:
+    page.set_content(
+        """
+        <html><head><title>Secure Login</title></head>
+        <body>
+          <div id="login" class="ui-page ui-page-active">
+            <input id="phoneNumberEmailInput" value="">
+            <input id="pin" type="password" value="">
+          </div>
+        </body></html>
+        """
+    )
+
+    report = run_preparation(page, _parking())
+
+    assert report == type(report)(False, AUTH_REQUIRED, "Sign-in is required. No password was entered.")
+    assert page.locator("#pin").input_value() == ""
+    assert page.locator("#phoneNumberEmailInput").input_value() == ""
+
+    page.set_content(
+        """
+        <html><head><title>Welcome</title></head>
+        <body>
+          <div id="mobilewebstart" class="ui-page ui-page-active">
+            <div id="guestContent">
+              <a href="#">Sign In</a>
+              <a href="#">Register</a>
+              <a href="#">Continue as Guest</a>
+            </div>
+          </div>
+          <script>
+            window.clicks = 0;
+            document.addEventListener("click", () => { window.clicks += 1; });
+          </script>
+        </body></html>
+        """
+    )
+
+    welcome = run_preparation(page, _parking())
+
+    assert welcome.code == AUTH_REQUIRED
+    assert page.evaluate("() => window.clicks") == 0
+
+
+def test_missing_zone_stops(page) -> None:
+    PAGES.open_app(page, zoneSubmit="list")
+
+    report = run_preparation(page, _parking(zone="1111"))
+
+    assert report.code == ZONE_NOT_FOUND
+    counts = PAGES.click_counts(page)
+    assert counts["listedZone"] == 0
+    assert counts["vehicle"] == 0
+    PAGES.assert_payment_controls_untouched(counts)
+
+
+def test_missing_vehicle_stops(page) -> None:
+    PAGES.open_app(page)
+
+    report = run_preparation(page, _parking(vehicle="Not a saved car"))
+
+    assert report.code == VEHICLE_NOT_FOUND
+    counts = PAGES.click_counts(page)
+    assert counts["vehicle"] == 0
+    assert counts["hourPlus"] == 0
+    PAGES.assert_payment_controls_untouched(counts)
+
+
+def test_checkout_fee_above_the_maximum_is_a_mismatch(page) -> None:
+    PAGES.open_app(page)
+    _add_duration_note(page, "convenienceFeeBreakMessageDuration", "Convenience fee $25.00")
+
+    report = run_preparation(page, _parking(), max_charge_cents=500)
+
+    assert report.code == CHECKOUT_MISMATCH
+    assert "$25.00" in report.detail
+    assert "$5.00" in report.detail
+    PAGES.assert_payment_controls_untouched(PAGES.click_counts(page))
+
+
+def test_checkout_fee_within_the_maximum_stays_unpaid(page) -> None:
+    PAGES.open_app(page)
+    _add_duration_note(page, "convenienceFeeBreakMessageDuration", "Convenience fee $2.50")
+
+    report = run_preparation(page, _parking(), max_charge_cents=1200)
+
+    assert report.code == PREPARED
+    assert "within the maximum of $12.00" in report.detail
+    assert "$2.50" in report.detail
+    PAGES.assert_payment_controls_untouched(PAGES.click_counts(page))
+
+
+def test_checkout_zone_mismatch_stops(page) -> None:
+    PAGES.open_app(page)
+    _add_duration_note(page, "checkoutZone", "Zone 9999")
+
+    report = run_preparation(page, _parking())
+
+    assert report.code == CHECKOUT_MISMATCH
+    assert "zone" in report.detail.lower()
+    PAGES.assert_payment_controls_untouched(PAGES.click_counts(page))
+
+
+def test_checkout_duration_mismatch_stops(page) -> None:
+    PAGES.open_app(page)
+    assert parking.prepare_parking_session(page, _parking()) is True
+    page.evaluate("() => { document.getElementById('durationShow').textContent = '90 minutes'; }")
+
+    report = browser_executor._validate_checkout(page, _parking(), None)
+
+    assert report.code == CHECKOUT_MISMATCH
+    assert "duration" in report.detail.lower()
+    PAGES.assert_payment_controls_untouched(PAGES.click_counts(page))
+
+
+def test_unreadable_fee_is_not_copied_into_the_result(page) -> None:
+    PAGES.open_app(page)
+    _add_duration_note(page, "convenienceFeeBreakMessageDuration", "Fee $2.5")
+
+    report = run_preparation(page, _parking(), max_charge_cents=500)
+
+    assert report.code == CHECKOUT_MISMATCH
+    assert report.detail == "A fee was shown but it could not be checked."
+    PAGES.assert_payment_controls_untouched(PAGES.click_counts(page))
+
+
+def test_unexpected_layout_stops(page) -> None:
+    page.set_content(
+        """
+        <html><head><title>Something Else</title></head>
+        <body><div id="mystery" class="ui-page ui-page-active"><p>Lost</p></div></body>
+        </html>
+        """
+    )
+
+    unknown = run_preparation(page, _parking())
+
+    assert unknown.code == UNEXPECTED_LAYOUT
+
+    page.set_content(
+        """
+        <html><head><title>Enter Zone</title></head>
+        <body><div id="options" class="ui-page ui-page-active"><p>Hello</p></div></body>
+        </html>
+        """
+    )
+
+    signed_in_but_unusable = run_preparation(page, _parking())
+
+    assert signed_in_but_unusable.code == UNEXPECTED_LAYOUT
+
+
+def test_length_of_stay_choices_are_not_clicked(page) -> None:
+    PAGES.open_app(page, afterVehicle="stay")
+
+    report = run_preparation(page, _parking())
+
+    assert report.code == PAYMENT_BOUNDARY
+    counts = PAGES.click_counts(page)
+    assert counts["shortcut"] == 0
+    PAGES.assert_payment_controls_untouched(counts)
+
+
+def test_payment_screen_is_not_clicked(page) -> None:
+    PAGES.open_app(page)
+    page.evaluate("() => show('paymentMethod')")
+
+    report = run_preparation(page, _parking())
+
+    assert report.code == PAYMENT_BOUNDARY
+    counts = PAGES.click_counts(page)
+    assert counts["payNow"] == 0
+    assert counts["zoneNext"] == 0
+
+
+def test_active_session_is_not_extended(page) -> None:
+    PAGES.open_app(page)
+    page.evaluate("() => show('session')")
+
+    report = run_preparation(page, _parking())
+
+    assert report.code == PAYMENT_BOUNDARY
+    assert PAGES.click_counts(page)["zoneNext"] == 0
+
+
+def test_browser_failure_does_not_store_page_secrets(tmp_path) -> None:
+    @contextmanager
+    def broken():
+        raise Error("https://park.example/?token=secret-token raw-page-secret")
+        yield None
+
+    store = TaskStore(tmp_path / "tasks.sqlite")
+    task = _task("broken")
+    store.add(task)
+
+    report = run_due(store, BrowserExecutor(session_factory=broken), task.scheduled_at)
+
+    assert report.failed == 1
+    saved = store.get("broken")
+    assert saved.status == "failed"
+    assert saved.execution_note is not None
+    assert "BROWSER_FAILURE" in saved.execution_note
+    assert "No parking was purchased." in saved.execution_note
+    assert "secret-token" not in saved.execution_note
+    assert "raw-page-secret" not in saved.execution_note
+
+
+def test_expired_task_does_not_open_the_browser(tmp_path, capsys) -> None:
+    calls = {"n": 0}
+
+    @contextmanager
+    def factory():
+        calls["n"] += 1
+        raise AssertionError("browser opened")
+        yield None
+
+    store = TaskStore(tmp_path / "tasks.sqlite")
+    task = _task("late")
+    store.add(task)
+    late = task.scheduled_at + timedelta(minutes=15, seconds=1)
+
+    report = run_due(store, BrowserExecutor(session_factory=factory), late)
+
+    assert report.failed == 1
+    assert calls["n"] == 0
+    saved = store.get("late")
+    assert saved.status == "failed"
+    assert saved.executor == "browser"
+    assert saved.execution_note is not None
+    assert "EXPIRED" in saved.execution_note
+    assert "more than 15 minutes" in saved.execution_note
+    assert "No parking was purchased." in saved.execution_note
+    assert "Result: not purchased" in capsys.readouterr().out
+
+    again = run_due(store, BrowserExecutor(session_factory=factory), late + timedelta(hours=2))
+
+    assert again.failed == 0
+    assert again.succeeded == 0
+    assert calls["n"] == 0
+    assert store.get("late").status == "failed"
+
+
+def test_task_at_the_lateness_limit_still_prepares(page, tmp_path) -> None:
+    PAGES.open_app(page)
+    store = TaskStore(tmp_path / "tasks.sqlite")
+    task = _task("on-limit")
+    store.add(task)
+
+    report = run_due(
+        store,
+        BrowserExecutor(session_factory=lambda: _yield_page(page)),
+        task.scheduled_at + timedelta(minutes=15),
+    )
+
+    assert report.succeeded == 1
+    assert store.get("on-limit").status == "succeeded"
+    PAGES.assert_payment_controls_untouched(PAGES.click_counts(page))
+
+
+def test_successful_preparation_is_not_run_twice(page, tmp_path, capsys) -> None:
+    PAGES.open_app(page)
+    calls = {"n": 0}
+
+    @contextmanager
+    def factory():
+        calls["n"] += 1
+        yield page
+
+    store = TaskStore(tmp_path / "tasks.sqlite")
+    task = _task("once")
+    store.add(task)
+    executor = BrowserExecutor(session_factory=factory)
+
+    report = run_due(store, executor, task.scheduled_at)
+
+    output = capsys.readouterr().out
+    assert report.succeeded == 1
+    assert calls["n"] == 1
+    saved = store.get("once")
+    assert saved.status == "succeeded"
+    assert saved.executor == "browser"
+    assert saved.execution_note is not None
+    assert saved.execution_note.startswith("PREPARED:")
+    assert "Stopped before payment." in saved.execution_note
+    assert "No parking was purchased." in saved.execution_note
+    assert "Browser preparation" in output
+    assert "Result: prepared, not purchased" in output
+    assert "Dry run" not in output
+    PAGES.assert_payment_controls_untouched(PAGES.click_counts(page))
+
+    again = run_due(store, executor, task.scheduled_at + timedelta(minutes=1))
+
+    assert again.succeeded == 0
+    assert calls["n"] == 1
+    assert store.get("once").status == "succeeded"
+    assert "No due tasks." in capsys.readouterr().out
+
+
+def test_ephemeral_browser_does_not_open_the_saved_profile(monkeypatch) -> None:
+    calls = []
+
+    class Playwright:
+        def start(self):
+            calls.append("start")
+            return self
+
+        def stop(self):
+            calls.append("stop")
+
+        def launch(self, *, headless):
+            calls.append(("launch", headless))
+            return Browser()
+
+        def launch_persistent_context(self, **kwargs):
+            calls.append(("persistent", kwargs))
+            raise AssertionError("saved profile opened")
+
+        chromium = property(lambda self: self)
+
+    class Browser:
+        def new_context(self):
+            calls.append("context")
+            return Context()
+
+        def close(self):
+            calls.append("browser-close")
+
+    class Context:
+        pages = []
+
+        def new_page(self):
+            return Page()
+
+        def close(self):
+            calls.append("context-close")
+
+    class Page:
+        def goto(self, url, **kwargs):
+            calls.append(("goto", url))
+            raise Error("stop-before-network")
+
+    monkeypatch.setattr(browser_executor, "sync_playwright", Playwright)
+    executor = BrowserExecutor(allow_profile=False)
+
+    with pytest.raises(PreparationError) as caught:
+        executor.execute(_task("ephemeral"), _task("ephemeral").scheduled_at)
+
+    assert caught.value.code == BROWSER_FAILURE
+    assert "stop-before-network" not in str(caught.value)
+    assert ("launch", False) in calls
+    assert ("goto", passport.PASSPORT_URL) in calls
+    assert not any(isinstance(item, tuple) and item[0] == "persistent" for item in calls)
+    assert passport.PROFILE_DIR.name not in str(calls)
+    assert "stop" in calls
+
+
+def test_saved_profile_is_used_only_when_allowed(monkeypatch) -> None:
+    opened = []
+
+    class Playwright:
+        def start(self):
+            return self
+
+        def stop(self):
+            opened.append("stop")
+
+        def launch(self, *, headless):
+            raise AssertionError("ephemeral browser opened")
+
+        def launch_persistent_context(self, *, user_data_dir, headless):
+            opened.append(Path(user_data_dir))
+            raise Error("stop-before-profile-pages")
+
+        chromium = property(lambda self: self)
+
+    monkeypatch.setattr(browser_executor, "sync_playwright", Playwright)
+
+    with pytest.raises(PreparationError) as caught:
+        BrowserExecutor(allow_profile=True).execute(_task("profile"), _task("profile").scheduled_at)
+
+    assert caught.value.code == BROWSER_FAILURE
+    assert opened[0] == passport.PROFILE_DIR
+    assert "stop-before-profile-pages" not in str(caught.value)
+    assert ".browser-profile" not in str(caught.value)
+
+
+def test_browser_cli_requires_opt_in(tmp_path, monkeypatch, capsys) -> None:
+    def explode(*args, **kwargs):
+        raise AssertionError("scheduler ran")
+
+    monkeypatch.setattr("scheduling.cli.run_due", explode)
+    monkeypatch.setattr("scheduling.cli.build_executor", explode)
+
+    code = scheduling_main(
+        ["scheduler", "run", "--executor", "browser", "--db", str(tmp_path / "tasks.sqlite")]
+    )
+
+    assert code == 1
+    assert "allow-browser" in capsys.readouterr().out
+    assert not (tmp_path / "tasks.sqlite").exists()
+
+
+def test_browser_cli_refuses_the_default_database(monkeypatch, capsys) -> None:
+    def explode(*args, **kwargs):
+        raise AssertionError("scheduler ran")
+
+    monkeypatch.setattr("scheduling.cli.run_due", explode)
+    monkeypatch.setattr("scheduling.cli.build_executor", explode)
+
+    code = scheduling_main(["scheduler", "run", "--executor", "browser", "--allow-browser"])
+
+    output = capsys.readouterr().out
+    assert code == 1
+    assert "saved task database" in output
+    assert "temporary" in output
+
+
+def test_allow_browser_alone_stays_a_dry_run(tmp_path, capsys) -> None:
+    database = tmp_path / "tasks.sqlite"
+    assert scheduling_main(
+        [
+            "task",
+            "create",
+            "--db",
+            str(database),
+            "--zone",
+            "6840",
+            "--vehicle",
+            "Blue Car",
+            "--minutes",
+            "120",
+            "--at",
+            "2030-06-15 18:00",
+            "--yes",
+        ]
+    ) == 0
+    capsys.readouterr()
+
+    assert scheduling_main(
+        [
+            "scheduler",
+            "run",
+            "--db",
+            str(database),
+            "--allow-browser",
+            "--now",
+            "2030-06-15T22:05:00+00:00",
+        ]
+    ) == 0
+
+    output = capsys.readouterr().out
+    saved = TaskStore(database).list_tasks()[0]
+    assert saved.executor == "dry_run"
+    assert saved.status == "succeeded"
+    assert "Dry run" in output
+    assert "Browser preparation" not in output
+
+
+def test_browser_cli_can_opt_in_without_opening_a_profile(tmp_path, monkeypatch) -> None:
+    seen = {}
+
+    class FakeExecutor:
+        name = "browser"
+        max_lateness = None
+
+        def __init__(self, *, allow_profile=False, session_factory=None, log=print) -> None:
+            seen["allow_profile"] = allow_profile
+
+        def execute(self, task, started_at):
+            return "PREPARED: fixture. Stopped before payment. No parking was purchased."
+
+    monkeypatch.setattr(browser_executor, "BrowserExecutor", FakeExecutor)
+    database = tmp_path / "tasks.sqlite"
+    assert scheduling_main(
+        [
+            "task",
+            "create",
+            "--db",
+            str(database),
+            "--zone",
+            "6840",
+            "--vehicle",
+            "Blue Car",
+            "--minutes",
+            "120",
+            "--at",
+            "2030-06-15 18:00",
+            "--yes",
+        ]
+    ) == 0
+
+    assert scheduling_main(
+        [
+            "scheduler",
+            "run",
+            "--db",
+            str(database),
+            "--executor",
+            "browser",
+            "--allow-browser",
+            "--now",
+            "2030-06-15T22:00:00+00:00",
+        ]
+    ) == 0
+
+    assert seen["allow_profile"] is False
+    saved = TaskStore(database).list_tasks()[0]
+    assert saved.status == "succeeded"
+    assert saved.executor == "browser"
+    assert saved.execution_note is not None
+    assert saved.execution_note.startswith("PREPARED:")
+    assert "No parking was purchased." in saved.execution_note

@@ -58,7 +58,7 @@ def test_startup_message_does_not_schedule(capsys) -> None:
 
 
 def test_scheduling_modules_do_not_import_browser_code() -> None:
-    banned = {"passport", "login", "parking", "playwright", "keyring"}
+    banned = {"passport", "login", "parking", "playwright", "keyring", "browser_executor"}
     paths = [ROOT / "main.py", *(ROOT / "scheduling").glob("*.py")]
     for path in paths:
         tree = ast.parse(path.read_text())

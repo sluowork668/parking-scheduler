@@ -1,4 +1,9 @@
-"""Command-line scheduling. This does not open a browser."""
+"""Command-line scheduling.
+
+The default run is a dry run and does not open a browser. Browser
+preparation runs only when both --executor browser and --allow-browser
+are passed, and that path stops before payment.
+"""
 
 import argparse
 import sys
@@ -66,7 +71,8 @@ def _parser() -> argparse.ArgumentParser:
         prog="python main.py",
         description=(
             "Save a local parking task, or dry-run due tasks on this Mac. "
-            "These commands do not open Passport, sign in, or pay."
+            "Browser preparation is off unless you pass --executor browser --allow-browser. "
+            "These commands do not pay."
         ),
     )
     commands = parser.add_subparsers(dest="command", required=True)
@@ -141,19 +147,46 @@ def _parser() -> argparse.ArgumentParser:
         help="Run pending tasks whose scheduled time has passed.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         description=(
-            "Claim each due task and dry-run it. The dry run writes a log. "
-            "It does not open Passport, sign in, or pay."
+            "Claim each due task and dry-run it. The dry run writes a log and "
+            "does not open Passport. Browser preparation requires both "
+            "--executor browser and --allow-browser, and it stops before payment."
         ),
         epilog=(
             "Example:\n"
             "  python main.py scheduler run --db /tmp/parking-dry-run.sqlite "
-            '--now "2030-06-15T22:05:00+00:00"'
+            '--now "2030-06-15T22:05:00+00:00"\n\n'
+            "Browser preparation is a separate opt-in. Use a temporary database. "
+            "It does not pay, and it is not part of the launchd agent."
         ),
     )
     run.add_argument(
         "--executor",
         default="dry_run",
-        help="Execution method. Only dry_run is available, and it does not pay.",
+        help=(
+            "Execution method. dry_run is the default and does not open Passport. "
+            "browser prepares a session only with --allow-browser, and it does not pay."
+        ),
+    )
+    run.add_argument(
+        "--allow-browser",
+        action="store_true",
+        help="Opt in to browser preparation. This can open Passport and stops before payment.",
+    )
+    run.add_argument(
+        "--allow-profile",
+        action="store_true",
+        help=(
+            "Reuse the saved Passport browser profile. Off by default. "
+            "This does not type a password."
+        ),
+    )
+    run.add_argument(
+        "--allow-saved-tasks",
+        action="store_true",
+        help=(
+            "Let a browser run use data/tasks.sqlite. "
+            "Without this flag, point --db at a temporary file."
+        ),
     )
     run.add_argument(
         "--now",
@@ -206,10 +239,32 @@ def _scheduler(args) -> int:
 
 
 def _run(args) -> int:
+    if args.executor == "browser":
+        _require_browser_opt_in(args)
     now = datetime.now(timezone.utc) if args.now is None else _parse_clock(args.now)
     store = TaskStore(args.db or DEFAULT_DATABASE)
-    run_due(store, build_executor(args.executor), now)
+    executor = build_executor(args.executor, allow_profile=args.allow_profile)
+    run_due(store, executor, now)
     return 0
+
+
+def _require_browser_opt_in(args) -> None:
+    """Refuse a browser run that was not explicitly allowed.
+
+    This returns before any task is claimed and before Playwright starts.
+    The default database stays untouched unless --allow-saved-tasks is set.
+    """
+    if not args.allow_browser:
+        raise SchedulingError(
+            "Browser preparation is off. Pass --executor browser --allow-browser to opt in. "
+            "It does not pay, and the launchd agent does not use it."
+        )
+    database = args.db or DEFAULT_DATABASE
+    if database.resolve() == DEFAULT_DATABASE.resolve() and not args.allow_saved_tasks:
+        raise SchedulingError(
+            "Browser preparation will not use the saved task database unless you pass "
+            "--allow-saved-tasks. Point --db at a temporary file for a test."
+        )
 
 
 def _install(args) -> int:

@@ -8,7 +8,8 @@ Missed minutes during sleep are coalesced into that one wake-up run.
 launchd does not run while the Mac is asleep, and it does not run while
 the Mac is powered off. It also does not wake the Mac. The Python command
 it starts is a dry run: it reads SQLite and writes a log. It does not open
-Passport or pay.
+Passport or pay. Do not add --executor browser to this agent. Browser
+preparation is a manual opt-in and is not part of launchd.
 """
 
 import os
@@ -121,6 +122,7 @@ def install_summary() -> str:
             f"  Log: {stdout}",
             f"  Errors: {stderr}",
             "This dry-runs due tasks. It does not open Passport or pay.",
+            "It does not run browser preparation.",
             "It does not run while the Mac is asleep, and it does not run while the Mac is powered off.",
             "It does not wake the Mac.",
         ]
@@ -183,6 +185,7 @@ def install_agent(
             f"  Log: {stdout}",
             f"  Errors: {stderr}",
             "This does not open Passport or pay.",
+            "It does not run browser preparation.",
         ]
     )
 

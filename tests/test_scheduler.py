@@ -446,6 +446,9 @@ def test_plist_checks_every_minute_and_on_load() -> None:
         "/proj/data/tasks.sqlite",
     ]
     assert "--now" not in loaded["ProgramArguments"]
+    assert "--executor" not in loaded["ProgramArguments"]
+    assert "--allow-browser" not in loaded["ProgramArguments"]
+    assert "browser" not in loaded["ProgramArguments"]
     assert loaded["StandardOutPath"] == "/proj/data/scheduler.log"
     assert loaded["StandardErrorPath"] == "/proj/data/scheduler.err.log"
     assert loaded["EnvironmentVariables"] == {"PYTHONUNBUFFERED": "1"}
