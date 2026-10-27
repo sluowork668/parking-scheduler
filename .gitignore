@@ -10,6 +10,12 @@ venv/
 *.key
 credentials.json
 secrets.json
+*.keychain
+*.keychain-db
+*keychain-export*
+*.bak
+*.backup
+*.orig
 
 # Python
 __pycache__/
@@ -17,6 +23,7 @@ __pycache__/
 .pytest_cache/
 
 # Playwright saved login sessions and browser profiles
+.browser-profile/
 .auth/
 playwright/.auth/
 browser_data/

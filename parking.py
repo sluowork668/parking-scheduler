@@ -1,0 +1,720 @@
+"""Prepare a Passport parking session and stop before payment.
+
+Pass a ParkingTask, or run this file with a vehicle label. Zone 6840 and
+120 minutes are example defaults for a local test. A General Message that
+only reminds you to verify the license plate and state can be continued
+once. Nothing here clicks Start Parking, Pay, Purchase, or the duration
+picker's Next button.
+"""
+
+import argparse
+import re
+
+from playwright.sync_api import Error
+
+import passport
+
+EXAMPLE_ZONE_NUMBER = "6840"
+EXAMPLE_DURATION_MINUTES = 120
+
+PAYMENT_PAGE_IDS = {
+    "paymentMethod",
+    "creditCard",
+    "updateCard",
+    "citationPayment",
+    "zoneCashPurchase",
+    "walletPaymentMethod",
+}
+PAYMENT_LABELS = ("start parking", "pay for parking", "pay now", "purchase")
+PLATE_REMINDER_TITLE = "General Message"
+
+
+class ParkingTask:
+    """What to prepare. Date and payment time are kept for a later step."""
+
+    def __init__(
+        self,
+        zone_number: str,
+        vehicle: str,
+        duration_minutes: int,
+        parking_date: str | None = None,
+        payment_time: str | None = None,
+    ) -> None:
+        self.zone_number = zone_number.strip()
+        self.vehicle = vehicle.strip()
+        self.duration_minutes = duration_minutes
+        self.parking_date = parking_date
+        self.payment_time = payment_time
+
+
+def prepare_parking_session(page, task: ParkingTask) -> bool:
+    """Select the zone, vehicle, and duration. Do not pay or start parking."""
+    print(f"Preparing zone {task.zone_number} for {task.duration_minutes} minutes.")
+    if task.parking_date or task.payment_time:
+        print("Date and payment time are saved for a later step and were not used.")
+    try:
+        return _prepare(page, task)
+    except Error:
+        print("Parking preparation stopped because the page changed unexpectedly.")
+        return False
+
+
+def _prepare(page, task: ParkingTask) -> bool:
+    if passport.check_login_status(page) is not True:
+        print("Parking preparation requires a signed-in screen.")
+        return False
+    if _known_plate_reminder(page) is not None:
+        print("The license-plate reminder is open before a zone was selected.")
+        print("Manual intervention is required.")
+        return False
+    if _stop_for_safety(page):
+        return False
+    if not _go_to_zone_entry(page):
+        return False
+
+    submitted_zone = False
+    selected_vehicle = False
+    plate_reminder_dismissed = False
+    for _ in range(8):
+        if _known_plate_reminder(page) is not None:
+            if plate_reminder_dismissed:
+                print("The license-plate reminder stayed open. Manual intervention is required.")
+                return False
+            previous_id = _page_id(page)
+            if not _acknowledge_plate_reminder(page):
+                return False
+            plate_reminder_dismissed = True
+            _wait_for_reminder_to_close(page)
+            if _page_id(page) == previous_id:
+                _wait_for_next(page, previous_id)
+            continue
+        if _stop_for_safety(page):
+            return False
+        page_id = _page_id(page)
+
+        if page_id == "zoneEntry":
+            if submitted_zone:
+                followup = _wait_for_zone_followup(page)
+                if followup in ("reminder", "moved"):
+                    continue
+                if followup == "other-popup":
+                    print(f"A message is open. {_describe_open_message(page)}")
+                    print("Manual intervention is required.")
+                    return False
+                print("The zone could not be verified. Manual intervention is required.")
+                return False
+            if not _submit_zone(page, task.zone_number):
+                return False
+            submitted_zone = True
+            _wait_for_next(page, "zoneEntry")
+            continue
+
+        if page_id == "zoneSelect":
+            if not _choose_listed_zone(page, task.zone_number):
+                return False
+            _wait_for_next(page, "zoneSelect")
+            continue
+
+        if page_id == "zoneInfoPage":
+            _print_zone_details(page)
+            if not _zone_is_shown(page, task.zone_number):
+                print("The zone on screen does not match the requested zone.")
+                return False
+            if not _click_select_zone(page):
+                return False
+            _wait_for_next(page, "zoneInfoPage")
+            continue
+
+        if page_id == "vehicleManagement":
+            if selected_vehicle:
+                print("The vehicle screen stayed open. Manual intervention is required.")
+                return False
+            if not _page_confirms_zone(page, task.zone_number):
+                print("The zone was not confirmed before vehicle selection.")
+                return False
+            restriction = _element_text(page, "#vehicleManagement.ui-page-active .zoneInfoLabel")
+            if restriction:
+                print(f"Restriction: {restriction}")
+            if not _select_vehicle(page, task.vehicle):
+                return False
+            selected_vehicle = True
+            _wait_for_next(page, "vehicleManagement")
+            continue
+
+        if page_id == "spaceEntry":
+            print("This zone asks for a space number. That is not part of this task.")
+            return False
+
+        if page_id == "lengthOfStay":
+            if not _page_confirms_zone(page, task.zone_number):
+                print("The zone was not confirmed on the length-of-stay screen.")
+                return False
+            _print_stay_options(page, task)
+            print("Stopped before payment. No length-of-stay choice was clicked.")
+            return True
+
+        if page_id == "durationPickerPage":
+            if not _set_duration(page, task.duration_minutes):
+                return False
+            _print_picker_summary(page)
+            print("Stopped before payment. Next was not clicked.")
+            return True
+
+        print("An unexpected screen is open. Manual intervention is required.")
+        return False
+
+    print("Parking preparation did not reach a summary. Manual intervention is required.")
+    return False
+
+
+def _submit_zone(page, zone_number: str) -> bool:
+    zone_box = page.locator("#zoneEntry.ui-page-active #zoneNumber")
+    continue_button = page.locator("#zoneEntry.ui-page-active #zoneNext")
+    try:
+        zone_box.wait_for(state="visible", timeout=10000)
+        zone_box.fill(zone_number)
+        if zone_box.input_value().strip() != zone_number:
+            print("The zone field did not keep the requested zone number.")
+            return False
+        if not _click(continue_button, f"Continued with zone {zone_number}."):
+            return False
+    except Error:
+        print("The zone form is not available. Manual intervention is required.")
+        return False
+    return True
+
+
+def _choose_listed_zone(page, zone_number: str) -> bool:
+    buttons = page.locator("#zoneSelect.ui-page-active .selectZone")
+    matches = []
+    try:
+        count = buttons.count()
+        for index in range(count):
+            description = buttons.nth(index).locator(".zoneDescription").inner_text()
+            if _contains_zone(zone_number, description):
+                matches.append(index)
+    except Error:
+        print("The zone list could not be read.")
+        return False
+    if len(matches) != 1:
+        print("The zone list does not contain one exact match.")
+        return False
+    return _click(buttons.nth(matches[0]), f"Selected zone {zone_number}.")
+
+
+def _click_select_zone(page) -> bool:
+    button = page.locator("#zoneInfoPage.ui-page-active #zi_selectZone")
+    try:
+        if button.count() != 1 or not button.is_visible():
+            print("Select Zone is not available. Manual intervention is required.")
+            return False
+    except Error:
+        print("Select Zone is not available. Manual intervention is required.")
+        return False
+    return _click(button, "Selected the verified zone.")
+
+
+def _select_vehicle(page, vehicle: str) -> bool:
+    buttons = page.locator("#vehicleManagement.ui-page-active .selectVehicle")
+    matches = []
+    try:
+        for index in range(buttons.count()):
+            description = buttons.nth(index).locator(".vehicleDescription").inner_text()
+            if _same_text(description, vehicle):
+                matches.append(index)
+    except Error:
+        print("The vehicle list could not be read.")
+        return False
+    if len(matches) != 1:
+        print("No saved vehicle exactly matches the configured vehicle.")
+        return False
+    return _click(buttons.nth(matches[0]), "Selected the matching vehicle.")
+
+
+def _set_duration(page, duration_minutes: int) -> bool:
+    """Move the duration picker. Do not click its Next button."""
+    try:
+        current = _picker_minutes(page)
+    except Error:
+        print("The duration picker is not available.")
+        return False
+    if current is None:
+        print("The duration picker is not available.")
+        return False
+
+    for _ in range(duration_minutes + 5):
+        if current == duration_minutes:
+            print(f"Duration is set to {duration_minutes} minutes.")
+            return True
+        if current > duration_minutes:
+            print("The duration picker passed the requested time.")
+            return False
+        button_id = "#hourPlus" if duration_minutes - current >= 60 else "#minPlus"
+        before = current
+        button = page.locator(f"#durationPickerPage.ui-page-active {button_id}")
+        if not _click(button, ""):
+            return False
+        page.wait_for_timeout(300)
+        try:
+            current = _picker_minutes(page)
+        except Error:
+            print("The duration could not be read after it changed.")
+            return False
+        if current is None or current == before:
+            print("The duration cannot be increased further.")
+            return False
+    print("The requested duration was not available.")
+    return False
+
+
+def _picker_minutes(page) -> int | None:
+    days = _picker_value(page, "#dayTimeText")
+    hours = _picker_value(page, "#hourTimeText")
+    minutes = _picker_value(page, "#minTimeText")
+    if None in (days, hours, minutes):
+        return None
+    return days * 24 * 60 + hours * 60 + minutes
+
+
+def _picker_value(page, selector: str) -> int | None:
+    text = page.locator(f"#durationPickerPage.ui-page-active {selector} .timepickerTimeValue").inner_text()
+    digits = re.sub(r"\D", "", text)
+    if digits == "":
+        return None
+    return int(digits)
+
+
+def _print_zone_details(page) -> None:
+    print("Zone details:")
+    for label, selector in (
+        ("Name", "#zi_zoneName"),
+        ("Zone", "#zi_zoneno"),
+        ("Info", "#zi_freeform_info"),
+        ("Extra", ".zoneExtraDetails"),
+    ):
+        text = _visible_text(page, f"#zoneInfoPage.ui-page-active {selector}")
+        if text:
+            print(f"  {label}: {text}")
+
+
+def _print_stay_options(page, task: ParkingTask) -> None:
+    print("Length of stay choices:")
+    buttons = page.locator("#lengthOfStay.ui-page-active .shortcutButton")
+    labels = []
+    try:
+        for index in range(buttons.count()):
+            if buttons.nth(index).is_visible():
+                labels.append(re.sub(r"\s+", " ", buttons.nth(index).inner_text()).strip())
+    except Error:
+        labels = []
+    if not labels:
+        print("  No duration choices were shown.")
+    for label in labels:
+        print(f"  {label}")
+    fee = _visible_text(page, "#lengthOfStay.ui-page-active #convenienceFeeBreakMessage")
+    warning = _visible_text(page, "#lengthOfStay.ui-page-active #zoneWarningMessage")
+    if fee:
+        print(f"Fee note: {fee}")
+    if warning:
+        print(f"Restriction: {warning}")
+    requested = _duration_words(task.duration_minutes)
+    listed = any(requested.lower() in label.lower() or str(task.duration_minutes) in label for label in labels)
+    if listed:
+        print(f"The requested duration ({requested}) is listed and was not selected.")
+    else:
+        print(f"The requested duration ({requested}) was not selected.")
+
+
+def _print_picker_summary(page) -> None:
+    summary = _visible_text(page, "#durationPickerPage.ui-page-active #durationShow")
+    fee = _visible_text(page, "#durationPickerPage.ui-page-active #convenienceFeeBreakMessageDuration")
+    if summary:
+        print(f"Duration summary: {summary}")
+    if fee:
+        print(f"Fee note: {fee}")
+
+
+def _go_to_zone_entry(page) -> bool:
+    if _page_id(page) == "zoneEntry":
+        return True
+    enter_zone = page.locator("div.ui-page-active").get_by_role(
+        "link",
+        name="Enter Zone",
+        exact=True,
+    )
+    try:
+        if enter_zone.count() == 1 and enter_zone.is_visible():
+            return _click(enter_zone, "Opened Enter Zone.")
+    except Error:
+        pass
+    print("Enter Zone is not open. Manual intervention is required.")
+    return False
+
+
+def _reminder_body_matches(body: str) -> bool:
+    """Return True when the body is the license-plate reminder and not a payment."""
+    normalized = _clean_text(body).lower()
+    has_plate = "license plate" in normalized or "licence plate" in normalized
+    has_state = re.search(r"\bstate\b", normalized) is not None
+    has_verify = "verif" in normalized
+    if not (has_plate and has_state and has_verify):
+        return False
+    if re.search(r"\b(pay|payment|purchase|card)\b", normalized):
+        return False
+    return not any(phrase in normalized for phrase in PAYMENT_LABELS)
+
+
+def _public_label(text: str) -> str:
+    """Return a short label made of words, with account data left out."""
+    cleaned = _clean_text(text)
+    if re.fullmatch(r"[A-Za-z][A-Za-z ]{0,40}", cleaned):
+        return cleaned
+    return "unrecognized"
+
+
+def _visible_locators(locator) -> list | None:
+    try:
+        visible = []
+        for index in range(locator.count()):
+            item = locator.nth(index)
+            if item.is_visible():
+                visible.append(item)
+    except Error:
+        return None
+    return visible
+
+
+def _visible_popups(page) -> list | None:
+    return _visible_locators(page.locator(".ui-popup-active"))
+
+
+def _visible_dialogs(page) -> list | None:
+    dialogs = _visible_locators(page.locator("[role='dialog']"))
+    if dialogs is None:
+        return None
+    if dialogs:
+        return dialogs
+    return _visible_popups(page)
+
+
+def _popup_details(popup) -> dict | None:
+    """Read the visible title, reminder text, and button labels."""
+    try:
+        title = ""
+        headings = popup.get_by_role("heading")
+        for index in range(headings.count()):
+            heading = headings.nth(index)
+            if heading.is_visible():
+                title = _clean_text(heading.inner_text())
+                if title:
+                    break
+        buttons = []
+        button_nodes = popup.get_by_role("button")
+        for index in range(button_nodes.count()):
+            button = button_nodes.nth(index)
+            if not button.is_visible():
+                continue
+            label_node = button.locator(".popup-anchor-text, .ui-btn-text")
+            if label_node.count() > 0:
+                label = _clean_text(label_node.first.inner_text())
+            else:
+                label = _clean_text(button.inner_text())
+            if label:
+                buttons.append(label)
+        body = _clean_text(popup.inner_text())
+    except Error:
+        return None
+    if title:
+        body = _clean_text(body.replace(title, "", 1))
+    for label in buttons:
+        body = _clean_text(body.replace(label, "", 1))
+    return {"title": title, "body": body, "buttons": buttons}
+
+
+def _details_match_plate_reminder(details: dict) -> bool:
+    return (
+        details["title"].lower() == PLATE_REMINDER_TITLE.lower()
+        and sorted(details["buttons"]) == ["Cancel", "Continue"]
+        and _reminder_body_matches(details["body"])
+    )
+
+
+def _known_plate_reminder(page):
+    """Return the dialog only when its visible title, text, and buttons match."""
+    dialogs = _visible_dialogs(page)
+    if not dialogs:
+        return None
+    matches = []
+    for dialog in dialogs:
+        details = _popup_details(dialog)
+        if details is not None and _details_match_plate_reminder(details):
+            matches.append(dialog)
+    if len(matches) != 1:
+        return None
+    return matches[0]
+
+
+def _describe_open_message(page) -> str:
+    """Explain which popup check failed, without the message body."""
+    dialogs = _visible_dialogs(page)
+    if dialogs is None:
+        return "The popup could not be read."
+    if len(dialogs) != 1:
+        return f"{len(dialogs)} dialogs are visible."
+    details = _popup_details(dialogs[0])
+    if details is None:
+        return "The popup could not be read."
+    if details["title"].lower() != PLATE_REMINDER_TITLE.lower():
+        return f"The title is '{_public_label(details['title'])}'."
+    if sorted(details["buttons"]) != ["Cancel", "Continue"]:
+        labels = ", ".join(_public_label(label) for label in details["buttons"]) or "none"
+        return f"The buttons are {labels}."
+    if not _reminder_body_matches(details["body"]):
+        normalized = _clean_text(details["body"]).lower()
+        if re.search(r"\b(pay|payment|purchase|card)\b", normalized) or any(
+            phrase in normalized for phrase in PAYMENT_LABELS
+        ):
+            return "The message includes payment wording."
+        return "The reminder text does not mention verifying the license plate and state."
+    return "The popup did not match the license-plate reminder."
+
+
+def _acknowledge_plate_reminder(page) -> bool:
+    """Click Continue once. Zone and vehicle are checked on the next screen."""
+    popup = _known_plate_reminder(page)
+    if popup is None:
+        print(f"A message is open. {_describe_open_message(page)}")
+        print("Manual intervention is required.")
+        return False
+    print("License-plate reminder recognized.")
+    continue_button = popup.get_by_role("button", name="Continue", exact=True)
+    try:
+        if continue_button.count() != 1 or not continue_button.is_visible():
+            print("The Continue button is not available. Manual intervention is required.")
+            return False
+    except Error:
+        print("The Continue button is not available. Manual intervention is required.")
+        return False
+    return _click(continue_button, "Continued past the license-plate reminder.")
+
+
+def _wait_for_zone_followup(page) -> str:
+    """Wait until the zone screen moves, or the license-plate reminder opens."""
+    saw_popup = False
+    for _ in range(30):
+        if _known_plate_reminder(page) is not None:
+            return "reminder"
+        if _page_id(page) not in ("", "zoneEntry"):
+            return "moved"
+        popups = _visible_popups(page)
+        if popups is None:
+            return "other-popup"
+        if popups:
+            saw_popup = True
+        try:
+            page.wait_for_timeout(500)
+        except Error:
+            return "same"
+    if saw_popup:
+        return "other-popup"
+    return "same"
+
+
+def _wait_for_reminder_to_close(page) -> None:
+    try:
+        page.wait_for_function(
+            """() => !document.querySelector(".confirmationPopupIdentify.ui-popup-active")""",
+            timeout=15000,
+        )
+    except Error:
+        pass
+
+
+def _stop_for_safety(page) -> bool:
+    """Return True when preparation must stop before any payment click."""
+    page_id = _page_id(page)
+    if page_id == "session" or _session_text(page):
+        print("An active parking session is already open. Stopped to avoid a conflict.")
+        return True
+    if page_id in PAYMENT_PAGE_IDS:
+        print("A payment screen is open. Stopped before payment.")
+        return True
+    if _visible_dialogs(page) is None:
+        print("A message is open. The popup could not be read.")
+        print("Manual intervention is required.")
+        return True
+    if _visible_dialogs(page) and _known_plate_reminder(page) is None:
+        print(f"A message is open. {_describe_open_message(page)}")
+        print("Manual intervention is required.")
+        return True
+    return False
+
+
+def _session_text(page) -> str:
+    for selector in ("#sessionParkedZone", "#sessionItems", "#sessionParkedIn"):
+        text = _element_text(page, selector)
+        if text:
+            return text
+    return ""
+
+
+def _click(locator, message: str) -> bool:
+    try:
+        label = re.sub(r"\s+", " ", locator.inner_text()).strip().lower()
+    except Error:
+        label = ""
+    try:
+        element_id = locator.get_attribute("id") or ""
+    except Error:
+        element_id = ""
+    if element_id == "pickerNext":
+        print("Stopped before payment. Next was not clicked.")
+        return False
+    if any(payment in label for payment in PAYMENT_LABELS) or "pay" in label.split():
+        print("Stopped before payment.")
+        return False
+    try:
+        locator.click()
+    except Error:
+        print("The screen control could not be used. Manual intervention is required.")
+        return False
+    if message:
+        print(message)
+    return True
+
+
+def _wait_for_next(page, previous_id: str) -> None:
+    try:
+        page.wait_for_function(
+            """(previousId) => {
+                const active = document.querySelector("div.ui-page-active");
+                const popup = document.querySelector(".ui-popup-active");
+                const popupOpen = popup && popup.getAttribute("class").includes("ui-popup-active");
+                return popupOpen || (active && active.id && active.id !== previousId);
+            }""",
+            arg=previous_id,
+            timeout=15000,
+        )
+    except Error:
+        pass
+
+
+def _page_id(page) -> str:
+    try:
+        active = page.locator("div.ui-page-active")
+        if active.count() == 0:
+            return ""
+        return active.first.get_attribute("id") or ""
+    except Error:
+        return ""
+
+
+def _visible_text(page, selector: str) -> str:
+    locator = page.locator(selector)
+    try:
+        if locator.count() == 0 or not locator.first.is_visible():
+            return ""
+        return _clean_text(locator.first.inner_text())
+    except Error:
+        return ""
+
+
+def _element_text(page, selector: str) -> str:
+    locator = page.locator(selector)
+    try:
+        if locator.count() == 0:
+            return ""
+        return _clean_text(locator.first.text_content() or "")
+    except Error:
+        return ""
+
+
+def _clean_text(text: str) -> str:
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _zone_is_shown(page, zone_number: str) -> bool:
+    return _page_confirms_zone(page, zone_number)
+
+
+def _page_confirms_zone(page, zone_number: str) -> bool:
+    """Look for the zone number in the site's own labels, not the typed field."""
+    page_id = _page_id(page)
+    selectors = (
+        f"#{page_id}.ui-page-active #zi_zoneno",
+        f"#{page_id}.ui-page-active #zi_zoneName",
+        f"#{page_id}.ui-page-active #selectVehicleLabel",
+        f"#{page_id}.ui-page-active .zoneInfoLabel",
+        f"#{page_id}.ui-page-active #lengthOfStayDesc",
+        f"#{page_id}.ui-page-active .zoneDescription",
+    )
+    return any(_contains_zone(zone_number, _element_text(page, selector)) for selector in selectors)
+
+
+def _contains_zone(zone_number: str, text: str) -> bool:
+    return re.search(rf"(?<!\d){re.escape(zone_number)}(?!\d)", text) is not None
+
+
+def _same_text(left: str, right: str) -> bool:
+    return re.sub(r"\s+", " ", left).strip() == re.sub(r"\s+", " ", right).strip()
+
+
+def _duration_words(minutes: int) -> str:
+    hours, remainder = divmod(minutes, 60)
+    parts = []
+    if hours:
+        parts.append("1 hour" if hours == 1 else f"{hours} hours")
+    if remainder:
+        parts.append("1 minute" if remainder == 1 else f"{remainder} minutes")
+    return " ".join(parts) or "0 minutes"
+
+
+def _task_from_arguments(argv: list[str]) -> ParkingTask | None:
+    parser = argparse.ArgumentParser(
+        description="Prepare a parking session and stop before payment."
+    )
+    parser.add_argument("--zone", default=EXAMPLE_ZONE_NUMBER, help="Zone number.")
+    parser.add_argument("--vehicle", required=True, help="Exact saved-vehicle label.")
+    parser.add_argument(
+        "--minutes",
+        type=int,
+        default=EXAMPLE_DURATION_MINUTES,
+        help="Requested duration in minutes.",
+    )
+    parser.add_argument("--date", default=None, help="Kept for a later step.")
+    parser.add_argument("--payment-time", default=None, help="Kept for a later step.")
+    args = parser.parse_args(argv)
+    if not re.fullmatch(r"\d+", args.zone):
+        print("The zone number needs to be digits.")
+        return None
+    if args.minutes <= 0:
+        print("The duration needs to be more than zero minutes.")
+        return None
+    if not args.vehicle.strip():
+        print("A vehicle label is required.")
+        return None
+    return ParkingTask(
+        zone_number=args.zone,
+        vehicle=args.vehicle,
+        duration_minutes=args.minutes,
+        parking_date=args.date,
+        payment_time=args.payment_time,
+    )
+
+
+def main() -> None:
+    """Sign in with the existing flow, then prepare one parking task."""
+    import sys
+
+    task = _task_from_arguments(sys.argv[1:])
+    if task is None:
+        return
+
+    def after_sign_in(page) -> None:
+        prepare_parking_session(page, task)
+
+    passport.open_passport_site(attempt_login=True, on_ready=after_sign_in)
+
+
+if __name__ == "__main__":
+    main()
