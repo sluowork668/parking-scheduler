@@ -1,7 +1,8 @@
 """Start Parking Agent.
 
-With no command, this checks that the project starts. Task commands only
-save a local schedule. They do not open Passport, sign in, or pay.
+With no command, this checks that the project starts. Task commands save
+a local schedule. Scheduler commands dry-run due tasks on this Mac.
+They do not open Passport, sign in, or pay.
 """
 
 import sys

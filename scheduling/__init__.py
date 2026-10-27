@@ -1,5 +1,6 @@
 """Local parking-task scheduling.
 
-This package saves what to park and when. It does not open Passport,
-sign in, or start a background job.
+Tasks are saved in SQLite. On macOS, a launchd agent can dry-run each
+task once its scheduled time has passed. The dry run writes a log only.
+It does not open Passport, sign in, or pay.
 """

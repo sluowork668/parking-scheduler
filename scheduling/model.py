@@ -12,7 +12,11 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 DEFAULT_TIMEZONE = "America/New_York"
 PENDING = "pending"
+RUNNING = "running"
+SUCCEEDED = "succeeded"
+FAILED = "failed"
 CANCELED = "canceled"
+STATUSES = (PENDING, RUNNING, SUCCEEDED, FAILED, CANCELED)
 
 _WHEN_FORMATS = ("%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M")
 
@@ -27,7 +31,11 @@ class ValidationError(SchedulingError):
 
 @dataclass(frozen=True)
 class ScheduledTask:
-    """One saved parking task. scheduled_at is the exact UTC instant."""
+    """One saved parking task.
+
+    scheduled_at is the exact UTC instant. The execution fields stay empty
+    until a scheduler claims the task.
+    """
 
     id: str
     zone_number: str
@@ -39,6 +47,10 @@ class ScheduledTask:
     status: str
     created_at: datetime
     max_charge_cents: int | None
+    started_at: datetime | None = None
+    finished_at: datetime | None = None
+    executor: str | None = None
+    execution_note: str | None = None
 
     def local_time(self) -> datetime:
         """Return the scheduled wall-clock time in the task's timezone."""
@@ -95,11 +107,12 @@ def format_money(cents: int | None) -> str:
 
 def format_when(task: ScheduledTask) -> str:
     """Show the wall-clock time, abbreviation, and UTC offset."""
-    local = task.local_time()
-    raw_offset = local.strftime("%z")
-    offset = f"UTC{raw_offset[:3]}:{raw_offset[3:]}"
-    abbreviation = local.tzname() or task.timezone
-    return f"{local.strftime('%Y-%m-%d %H:%M')} {abbreviation} ({task.timezone}, {offset})"
+    return _format_local(task.local_time(), task.timezone, seconds=False)
+
+
+def format_clock(value: datetime, timezone_name: str) -> str:
+    """Show an actual instant in a task timezone, including seconds."""
+    return _format_local(value.astimezone(ZoneInfo(timezone_name)), timezone_name, seconds=True)
 
 
 def format_details(task: ScheduledTask) -> str:
@@ -113,9 +126,25 @@ def format_details(task: ScheduledTask) -> str:
         f"  Run at: {format_when(task)}",
         f"  Maximum charge: {format_money(task.max_charge_cents)}",
         f"  Status: {task.status}",
-        f"  Created: {created.strftime('%Y-%m-%d %H:%M')} {task.timezone}",
     ]
+    if task.executor:
+        lines.append(f"  Executor: {task.executor}")
+    if task.started_at is not None:
+        lines.append(f"  Actual: {format_clock(task.started_at, task.timezone)}")
+    if task.finished_at is not None and task.finished_at != task.started_at:
+        lines.append(f"  Finished: {format_clock(task.finished_at, task.timezone)}")
+    if task.execution_note:
+        lines.append(f"  Note: {task.execution_note}")
+    lines.append(f"  Created: {created.strftime('%Y-%m-%d %H:%M')} {task.timezone}")
     return "\n".join(lines)
+
+
+def _format_local(local: datetime, timezone_name: str, *, seconds: bool) -> str:
+    raw_offset = local.strftime("%z")
+    offset = f"UTC{raw_offset[:3]}:{raw_offset[3:]}"
+    abbreviation = local.tzname() or timezone_name
+    pattern = "%Y-%m-%d %H:%M:%S" if seconds else "%Y-%m-%d %H:%M"
+    return f"{local.strftime(pattern)} {abbreviation} ({timezone_name}, {offset})"
 
 
 def format_summary(task: ScheduledTask) -> str:

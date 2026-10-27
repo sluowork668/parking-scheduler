@@ -2,11 +2,11 @@
 
 A personal Python tool for [Passport Parking](https://park.passportparking.com). It opens the site in a visible Chromium window, can sign in with a phone number and PIN stored in the macOS Keychain, and can prepare a parking session.
 
-The intended workflow is to ask on Friday evening whether to schedule parking, let you choose the zone, saved vehicle, duration, date, and payment time, then run that workflow at the approved time and report the result.
+The intended workflow is to save a parking task, run it at the scheduled time, and report the result. Choosing the zone and vehicle in the browser, then paying, comes later.
 
 Zone `6840` in Cambridge, MA and `120` minutes are example defaults. They are not required.
 
-Scheduling and payment are not implemented. Nothing in this project starts parking or pays for it.
+You can save a task and dry-run it on a macOS schedule. Nothing in this project starts parking or pays for it. The dry run does not open Passport.
 
 ## Current status
 
@@ -17,12 +17,17 @@ Scheduling and payment are not implemented. Nothing in this project starts parki
 | Automatic login from the macOS Keychain (`login.py`) | Done. Stops on a visible login error and does not retry. |
 | Parking preparation (`parking.py`) | Done through zone, saved vehicle, and duration. Stops before payment. |
 | Offline login-error tests | Done |
-| Friday scheduling, confirmation, and notification | Not implemented |
+| Local task scheduling | Done. Tasks are saved in SQLite on this Mac. |
+| Scheduled dry run | Done. launchd can run due tasks and write a log. It does not open Passport or pay. |
+| Browser run at the scheduled time | Not implemented |
 | Payment | Not implemented |
+| Running while this Mac is powered off | Not implemented. launchd cannot do this. |
 
 ## Do not test a real login right now
 
 Passport's website has shown **failed attempts exceeded the limit** after repeated login tests. The phone app still had a working session, but a new website login has not been verified since then. A PIN reset was also done, so the PIN saved in Keychain may no longer match.
+
+`python main.py`, `python main.py task ...`, and `python main.py scheduler ...` do not open Passport. They are safe to run while this restriction is unresolved.
 
 Until that restriction is resolved:
 
@@ -108,6 +113,106 @@ python parking.py --vehicle "EXACT SAVED VEHICLE LABEL"
 
 Parking preparation never clicks Start Parking, Pay, Purchase, or the duration picker's Next button. If a payment screen or an active parking session is already open, it stops.
 
+The scheduled dry run below is safe to run during the login restriction.
+
+## Scheduled dry runs on this Mac
+
+A saved task does nothing by itself. A scheduler pass looks in the SQLite file for pending tasks whose time has arrived, claims each one, and dry-runs it. The dry run writes a log. It does not open Passport, sign in, or pay.
+
+You can run one pass yourself, or install a macOS launch agent that runs a pass for you.
+
+### What launchd will and will not do
+
+The installed job is a **LaunchAgent** for your macOS user. It is not a system daemon. It runs only after you log in to the graphical session on this Mac.
+
+While you are logged in and the Mac is **awake**, launchd starts the pass about once a minute. A task can therefore start up to about a minute after the minute you chose. The log records both the scheduled time and the actual time.
+
+While the Mac is **asleep**:
+
+- The pass does not run. The scheduler does not wake the Mac.
+- macOS remembers a calendar job across sleep. When the Mac wakes for some other reason, launchd starts the pass once. Several missed minutes become that one run, not one run per missed minute.
+- The Python pass then dry-runs every pending task whose time has already passed. If that is more than 90 seconds late, the log says so.
+
+While the Mac is **shut down or powered off**:
+
+- launchd is not running. No pass runs, and a missed time is not executed during the shutdown.
+- After you turn the Mac on and log in, the agent loads and runs one pass immediately, then returns to the once-a-minute check.
+- If the Mac boots to the login window and you do not log in, this agent does not run.
+
+A task cannot run while this Mac is off. That requires the later cloud step. Sleep and shutdown only mean the dry run happens later, after the Mac is awake and you are logged in. The saved task is not forgotten: it stays pending until a pass claims it.
+
+This project uses a calendar interval on purpose. A plain "every N seconds" timer is skipped when the Mac is asleep, so it would not reliably catch up after wake.
+
+### Try a dry run without installing anything
+
+Use a temporary database so this experiment is separate from `data/tasks.sqlite`. `2030-06-15 18:00` in `America/New_York` is 22:00 UTC, so the `--now` value below is five minutes after the scheduled time.
+
+```bash
+python main.py task create \
+  --db /tmp/parking-dry-run.sqlite \
+  --zone 6840 \
+  --vehicle "Blue Car" \
+  --minutes 120 \
+  --at "2030-06-15 18:00" \
+  --yes
+
+python main.py scheduler run \
+  --db /tmp/parking-dry-run.sqlite \
+  --now "2030-06-15T22:05:00+00:00"
+
+python main.py task show --db /tmp/parking-dry-run.sqlite TASK_ID
+```
+
+Replace `TASK_ID` with the id printed when the task was saved. You should see a dry-run log with the task id, zone, vehicle, duration, scheduled time, actual time, and status `succeeded`. The note says no parking was purchased. Run the same `scheduler run` command again. It should report `No due tasks.` The task stays `succeeded`.
+
+A nickname such as `Blue Car` is printed in full. A label that contains a digit, such as a plate `ABC123`, is masked in the dry-run log (`A****3`). `task show` still shows the label you saved, because that command is for you, not for the launchd log.
+
+To watch the real clock instead of `--now`, create a task two minutes in the future, wait, then run `scheduler run` without `--now`.
+
+`--now` is only for this kind of test. The installed agent does not use it. `--now` can mark real pending tasks succeeded if you point it at `data/tasks.sqlite`, so prefer the temporary file above.
+
+A failed dry run is stored as `failed` and is not retried. If the scheduler stops after claiming a task and before it finishes, the next pass marks that task `failed` and does not run it again. Create a new task if you still want a dry run. This is deliberate, so a later payment step cannot charge twice after a crash.
+
+### Install the launch agent
+
+Create the virtual environment first. The agent is started by `.venv/bin/python` when that file exists. Run this from Terminal while you are logged in to the Mac, not from a session that has no graphical login.
+
+The agent reads `data/tasks.sqlite` in this project. A task you created with `--db /tmp/...` is not included. The agent is not installed until you run this command.
+
+```bash
+python main.py scheduler print-plist
+python main.py scheduler install --yes
+python main.py scheduler status
+```
+
+`print-plist` only prints the file. `install` writes `~/Library/LaunchAgents/com.parking-agent.scheduler.plist`, loads it, and enables it. Confirm the summary before you pass `--yes` if you want to read it first: omit `--yes` in a normal Terminal window and answer the prompt.
+
+Check the logs after the next minute, or after you create a due task in the default database:
+
+```bash
+python main.py task list
+```
+
+The pass appends to `data/scheduler.log`. Problems from launchd's copy of Python go to `data/scheduler.err.log`. Git ignores the `data/` directory.
+
+Remove the agent when you want the checks to stop. Saved tasks are kept.
+
+```bash
+python main.py scheduler uninstall --yes
+```
+
+If you move this project folder, uninstall and install again so the agent points at the new folder. Reinstalling is safe: install loads the new file, and if an older copy is already loaded it unloads that copy first.
+
+### Troubleshooting
+
+- `scheduler status` says the agent is not loaded. Install it again from Terminal while you are logged in. `gui` launch agents do not load at the login window before anyone logs in.
+- A task is still `pending` after its time. The Mac may have been asleep, off, or you were logged out. Wake it and log in, then either wait one minute or run `python main.py scheduler run` once. The log's actual time will be later than the scheduled time.
+- `scheduler run` prints `Scheduler is already running.` Another pass holds the lock. Wait for it to finish. A pass that died releases the lock automatically.
+- A task is `failed` and the note says it was not run again. The previous pass stopped in the middle. It will not retry. Cancel is only for tasks that are still `pending`.
+- `Could not load the scheduler` includes the `launchctl` error. Read it, run `scheduler print-plist`, and install again. The plist file may already have been written.
+- Nothing is added to the log while the Mac is asleep or powered off. That is launchd's behavior, not a stuck task.
+- Do not point the installed agent at a database outside this project. It uses `data/tasks.sqlite` only.
+
 ## Tests
 
 Run the offline login-error tests:
@@ -118,25 +223,39 @@ python -m pytest tests/test_login_errors.py
 
 These tests use mocked text and a local HTML page. They do not open Passport, read Keychain, or use the network. Ten tests should pass.
 
+Run the full offline suite from the project folder, with the virtual environment active:
+
+```bash
+python -m pytest
+```
+
+The scheduling tests use a temporary database and a fake `launchctl`. They do not open Passport, read the Keychain, install a launch agent, or use the network.
+
 ## Security and payment limits
 
 - The Keychain holds the phone number and PIN. Terminal output does not include them.
 - `.browser-profile/` keeps the Chromium login session on this Mac. Git ignores it, along with `.venv/`, `.env`, cookies, screenshots, and Keychain exports.
 - Login stops on the first visible login error. It does not retry, and it does not handle verification codes or CAPTCHA.
 - A future payment step must check parking restrictions and wait for an explicit approval. Unattended payment is not implemented.
+- Scheduler logs are written under `data/`, which Git ignores. A vehicle label that contains a digit is masked in those logs. `task show` still prints the label you saved.
+- The launch agent is installed only when you run `scheduler install`. It runs as your user after you log in. It does not run while the Mac is asleep or powered off, and it does not wake the Mac.
 
 ## Planned next steps
 
-1. Confirm that Passport allows a website login again, and that the Keychain PIN matches the current PIN.
-2. Ask before scheduling, then run the existing preparation at the approved time.
+1. Confirm that Passport allows a website login again, and that the Keychain PIN matches the current PIN, before any browser test.
+2. At the scheduled time, run the existing parking preparation and stop before payment.
 3. Verify the result and notify you.
 4. Add payment only after an explicit approval, and only when the session respects the posted restrictions.
+5. Move execution off this Mac so a task can run while the computer is powered off. launchd cannot do that.
 
 ## Project files
 
 | File | Purpose |
 | --- | --- |
-| `main.py` | Starts the program and prints a startup message. Does not open the browser. |
+| `main.py` | Starts the program and routes task and scheduler commands. Does not open the browser. |
+| `scheduling/` | Saves tasks, dry-runs due tasks, and builds the macOS launch agent. |
+| `tests/test_scheduling.py` | Offline checks for saving, listing, and canceling tasks. |
+| `tests/test_scheduler.py` | Offline checks for the dry run, missed tasks, failures, restarts, and the launch agent file. |
 | `passport.py` | Opens Passport with a persistent browser profile and reports whether the screen looks signed in. |
 | `login.py` | Saves or reads the Keychain login and signs in when the site shows the normal sign-in form. |
 | `parking.py` | Prepares a zone, vehicle, and duration, then stops before payment. |
