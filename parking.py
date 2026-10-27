@@ -372,6 +372,14 @@ def _public_label(text: str) -> str:
     return "unrecognized"
 
 
+# Passport draws Cancel and Continue as links inside a popup container.
+# The container and the message can both be dialogs at the same time.
+_POPUP_SELECTOR = "[role='dialog'], .ui-popup-active, .confirmationPopupIdentify"
+_CONTROL_SELECTOR = "a.ui-btn, button, [role='button'], input[type='button'], input[type='submit']"
+_TITLE_SELECTOR = "h1, h2, h3, h4, h5, h6, [role='heading'], .ui-title"
+_IGNORED_POPUP_LABELS = {"close", "x", "×"}
+
+
 def _visible_locators(locator) -> list | None:
     try:
         visible = []
@@ -388,20 +396,120 @@ def _visible_popups(page) -> list | None:
     return _visible_locators(page.locator(".ui-popup-active"))
 
 
-def _visible_dialogs(page) -> list | None:
-    dialogs = _visible_locators(page.locator("[role='dialog']"))
-    if dialogs is None:
+def _same_node(left, right) -> bool | None:
+    try:
+        handle = right.element_handle()
+        if handle is None:
+            return None
+        try:
+            return bool(left.evaluate("(node, other) => node === other", handle))
+        finally:
+            handle.dispose()
+    except Error:
         return None
-    if dialogs:
-        return dialogs
-    return _visible_popups(page)
+
+
+def _node_contains(outer, inner) -> bool | None:
+    try:
+        handle = inner.element_handle()
+        if handle is None:
+            return None
+        try:
+            return bool(
+                outer.evaluate(
+                    "(node, other) => Boolean(other) && node !== other && node.contains(other)",
+                    handle,
+                )
+            )
+        finally:
+            handle.dispose()
+    except Error:
+        return None
+
+
+def _deduped_visible(nodes: list) -> list | None:
+    unique = []
+    for node in nodes:
+        for existing in unique:
+            same = _same_node(node, existing)
+            if same is None:
+                return None
+            if same:
+                break
+        else:
+            unique.append(node)
+    return unique
+
+
+def _only_innermost(nodes: list):
+    """Return the one popup that does not contain another popup."""
+    inner = []
+    for node in nodes:
+        for other in nodes:
+            contains = _node_contains(node, other)
+            if contains is None:
+                return None
+            if contains:
+                break
+        else:
+            inner.append(node)
+    if len(inner) != 1:
+        return None
+    return inner[0]
+
+
+def _visible_dialogs(page) -> list | None:
+    """Return every visible popup layer, including a nested message."""
+    found = _visible_locators(page.locator(_POPUP_SELECTOR))
+    if found is None:
+        return None
+    return _deduped_visible(found)
+
+
+def _control_label(control) -> str:
+    try:
+        label_node = control.locator(".popup-anchor-text, .ui-btn-text")
+        if label_node.count() > 0:
+            label = _clean_text(label_node.first.inner_text())
+            if label:
+                return label
+        return _clean_text(control.inner_text())
+    except Error:
+        return ""
+
+
+def _labeled_control(popup, label: str):
+    """Return the one visible popup control with this exact label."""
+    matches = []
+    try:
+        nodes = popup.locator(_CONTROL_SELECTOR)
+        for index in range(nodes.count()):
+            node = nodes.nth(index)
+            if node.is_visible() and _same_text(_control_label(node), label):
+                matches.append(node)
+    except Error:
+        return None
+    if len(matches) != 1:
+        return None
+    return matches[0]
+
+
+def _action_labels(labels: list[str]) -> list[str]:
+    """Drop a generic close icon. Every other label still has to match."""
+    action = []
+    for label in labels:
+        cleaned = _clean_text(label)
+        if cleaned.lower() in _IGNORED_POPUP_LABELS:
+            continue
+        action.append(cleaned)
+    return action
 
 
 def _popup_details(popup) -> dict | None:
     """Read the visible title, reminder text, and button labels."""
     try:
         title = ""
-        headings = popup.get_by_role("heading")
+        headings = popup.locator(_TITLE_SELECTOR)
         for index in range(headings.count()):
             heading = headings.nth(index)
             if heading.is_visible():
@@ -409,16 +517,12 @@ def _popup_details(popup) -> dict | None:
                 if title:
                     break
         buttons = []
-        button_nodes = popup.get_by_role("button")
+        button_nodes = popup.locator(_CONTROL_SELECTOR)
         for index in range(button_nodes.count()):
             button = button_nodes.nth(index)
             if not button.is_visible():
                 continue
-            label_node = button.locator(".popup-anchor-text, .ui-btn-text")
-            if label_node.count() > 0:
-                label = _clean_text(label_node.first.inner_text())
-            else:
-                label = _clean_text(button.inner_text())
+            label = _control_label(button)
             if label:
                 buttons.append(label)
         body = _clean_text(popup.inner_text())
@@ -434,40 +538,51 @@ def _popup_details(popup) -> dict | None:
 def _details_match_plate_reminder(details: dict) -> bool:
     return (
         details["title"].lower() == PLATE_REMINDER_TITLE.lower()
-        and sorted(details["buttons"]) == ["Cancel", "Continue"]
+        and sorted(_action_labels(details["buttons"])) == ["Cancel", "Continue"]
         and _reminder_body_matches(details["body"])
     )
 
 
 def _known_plate_reminder(page):
-    """Return the dialog only when its visible title, text, and buttons match."""
+    """Return the inner dialog only when every visible layer is the reminder."""
     dialogs = _visible_dialogs(page)
     if not dialogs:
         return None
     matches = []
     for dialog in dialogs:
         details = _popup_details(dialog)
-        if details is not None and _details_match_plate_reminder(details):
-            matches.append(dialog)
-    if len(matches) != 1:
-        return None
-    return matches[0]
+        if details is None or not _details_match_plate_reminder(details):
+            return None
+        matches.append(dialog)
+    return _only_innermost(matches)
 
 
 def _describe_open_message(page) -> str:
     """Explain which popup check failed, without the message body."""
     dialogs = _visible_dialogs(page)
-    if dialogs is None:
+    if not dialogs:
         return "The popup could not be read."
-    if len(dialogs) != 1:
-        return f"{len(dialogs)} dialogs are visible."
-    details = _popup_details(dialogs[0])
+    inner = []
+    for node in dialogs:
+        contains_other = False
+        for other in dialogs:
+            contains = _node_contains(node, other)
+            if contains is None:
+                return "The popup could not be read."
+            if contains:
+                contains_other = True
+                break
+        if not contains_other:
+            inner.append(node)
+    if len(inner) != 1:
+        return f"{len(inner)} dialogs are visible."
+    details = _popup_details(inner[0])
     if details is None:
         return "The popup could not be read."
     if details["title"].lower() != PLATE_REMINDER_TITLE.lower():
         return f"The title is '{_public_label(details['title'])}'."
-    if sorted(details["buttons"]) != ["Cancel", "Continue"]:
-        labels = ", ".join(_public_label(label) for label in details["buttons"]) or "none"
+    if sorted(_action_labels(details["buttons"])) != ["Cancel", "Continue"]:
+        labels = ", ".join(_public_label(label) for label in _action_labels(details["buttons"])) or "none"
         return f"The buttons are {labels}."
     if not _reminder_body_matches(details["body"]):
         normalized = _clean_text(details["body"]).lower()
@@ -487,12 +602,8 @@ def _acknowledge_plate_reminder(page) -> bool:
         print("Manual intervention is required.")
         return False
     print("License-plate reminder recognized.")
-    continue_button = popup.get_by_role("button", name="Continue", exact=True)
-    try:
-        if continue_button.count() != 1 or not continue_button.is_visible():
-            print("The Continue button is not available. Manual intervention is required.")
-            return False
-    except Error:
+    continue_button = _labeled_control(popup, "Continue")
+    if continue_button is None:
         print("The Continue button is not available. Manual intervention is required.")
         return False
     return _click(continue_button, "Continued past the license-plate reminder.")
@@ -521,13 +632,18 @@ def _wait_for_zone_followup(page) -> str:
 
 
 def _wait_for_reminder_to_close(page) -> None:
-    try:
-        page.wait_for_function(
-            """() => !document.querySelector(".confirmationPopupIdentify.ui-popup-active")""",
-            timeout=15000,
-        )
-    except Error:
-        pass
+    """Wait until the recognized reminder is gone.
+
+    The active class and the confirmation class are often on different
+    elements, so one combined CSS selector does not see the open popup.
+    """
+    for _ in range(20):
+        if _known_plate_reminder(page) is None:
+            return
+        try:
+            page.wait_for_timeout(100)
+        except Error:
+            return
 
 
 def _stop_for_safety(page) -> bool:
@@ -551,8 +667,13 @@ def _stop_for_safety(page) -> bool:
 
 
 def _session_text(page) -> str:
+    """Read session text only when it is visible.
+
+    Inactive screens stay in the page, so hidden session text must not
+    block preparation.
+    """
     for selector in ("#sessionParkedZone", "#sessionItems", "#sessionParkedIn"):
-        text = _element_text(page, selector)
+        text = _visible_text(page, selector)
         if text:
             return text
     return ""
@@ -567,10 +688,11 @@ def _click(locator, message: str) -> bool:
         element_id = locator.get_attribute("id") or ""
     except Error:
         element_id = ""
+    words = set(label.split())
     if element_id == "pickerNext":
         print("Stopped before payment. Next was not clicked.")
         return False
-    if any(payment in label for payment in PAYMENT_LABELS) or "pay" in label.split():
+    if words & {"pay", "payment", "purchase", "card"} or any(phrase in label for phrase in PAYMENT_LABELS):
         print("Stopped before payment.")
         return False
     try:
