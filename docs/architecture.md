@@ -2,6 +2,19 @@
 
 [Overview](../README.md) · [User guide](guide.md) · [Validation](validation.md)
 
+## Missed tasks
+
+The [system overview](../README.md#architecture) shows two independent processes sharing SQLite. The dashboard binds to this Mac only. The optional per-user launch agent uses `StartCalendarInterval` for minute checks and `RunAtLoad` for startup at login.
+
+Suppose a task is due at 8:00 AM and the Mac sleeps until 8:30 AM.
+
+| Mode | What happens at 8:30 AM |
+| --- | --- |
+| Scheduled simulation | The next scheduler pass records a late dry run. A recurring series advances to its next future date. |
+| One-time browser preparation | The launch agent never runs this mode. If explicitly invoked at 8:30, the browser executor is over its 15-minute limit. The scheduler records `EXPIRED` without opening Passport. |
+
+If the Mac is off, the next login loads the installed agent and it checks SQLite for pending work. A locked screen is fine while the computer stays awake and the user remains logged in. Simulations work offline. Interacting with Passport requires internet access.
+
 ## A scheduler pass
 
 ```mermaid

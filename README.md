@@ -41,19 +41,23 @@ To try a dry run, create a task a few minutes ahead in Eastern time. After it be
 ## Architecture
 
 ```mermaid
-flowchart LR
-    UI["Dashboard · HTML / CSS / JS"] --> HTTP["Python local server"]
-    HTTP <--> DB[("SQLite")]
-    CLI["Command line"] --> DB
-    CLI --> Runner["Scheduler"]
-    Mac["macOS launchd"] -->|Dry runs only| Runner
-    Runner <-->|Claim and record| DB
-    Runner --> Dry["Dry run"]
-    Runner -->|Explicit opt-in| Browser["Playwright · Chromium"]
-    Browser --> Passport["Passport Parking"]
-    Browser -.->|Optional login| Keys["macOS Keychain"]
+flowchart TD
+    UI["Parking Scheduler Dashboard<br/>HTML · CSS · JavaScript"]
+    UI <-->|Local HTTP API · JSON| API["Python backend"]
+    API <-->|Tasks and history| DB[("SQLite")]
+    Mac["macOS launchd"] -->|Dry runs only| Runner["Python scheduler"]
+    CLI["Command line"] -->|Run once| Runner
+    Runner <-->|Claim tasks and save results| DB
+    Runner --> Dry["Local simulation"]
     Runner --> Alerts["macOS notifications"]
+    Runner -->|CLI opt-in only| Browser["Playwright · Chromium"]
+    Browser -.->|Optional sign-in| Keys["macOS Keychain"]
+    Browser --> Passport["Passport Parking<br/>Stop before payment"]
 ```
+
+The dashboard saves tasks. A separate scheduler reads them from SQLite, so closing the dashboard does not stop the installed launch agent. No cloud service is required.
+
+**When does it run?** The agent checks about once a minute while the Mac is awake and the user is logged in. It checks again after wake or login. It cannot wake a sleeping Mac or run while the Mac is off. [See how missed tasks are handled](docs/architecture.md#missed-tasks).
 
 The scheduler takes a lock per database and claims one due task at a time. For recurring tasks, the claim and the next occurrence share a transaction. If a process stops mid-run, the next pass marks that attempt as interrupted and does not replay it. [Explore the execution flow and design decisions](docs/architecture.md).
 
@@ -90,5 +94,7 @@ python -m pytest -q
 1. Verify vehicle selection, duration and the full total during paid hours.
 2. Investigate why a saved session can be rejected after a browser restart.
 3. Explore advance authorization for eligible tasks, with charge limits, duplicate prevention and confirmation of payment outcomes. Keep dry runs available for demos.
+
+Future priorities include **parking expense analysis** and **mobile remote control**. See the [product and engineering roadmap](docs/roadmap.md) for proposed features and technology options.
 
 Existing tasks never authorize charges. This independent project is not affiliated with Passport.
