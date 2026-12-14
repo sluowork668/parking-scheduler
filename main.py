@@ -7,14 +7,11 @@ Browser preparation stays off unless you opt in, and it does not pay.
 
 import sys
 
-import config
-
 
 def main(argv: list[str] | None = None) -> int:
     """Start the project, or handle a local task command."""
     args = list(sys.argv[1:] if argv is None else argv)
     if not args:
-        config.load_settings()
         print("Parking Agent initialized successfully!")
         return 0
     from scheduling.cli import main as scheduling_main

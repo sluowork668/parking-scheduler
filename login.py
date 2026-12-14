@@ -10,6 +10,8 @@ It does not handle verification codes, CAPTCHA, or payment.
 import getpass
 import re
 import sys
+from pathlib import Path
+from urllib.parse import urlsplit
 
 import keyring
 from playwright.sync_api import Error
@@ -58,6 +60,14 @@ _LOGIN_ERROR_CHECKS = (
 )
 
 
+PAUSE = Path(__file__).resolve().parent / "data" / "login-paused"
+
+
+def trusted_page(page):
+    url = urlsplit(page.url)
+    return url.scheme == "https" and url.netloc == urlsplit(passport.PASSPORT_URL).netloc
+
+
 def setup_credentials() -> None:
     """Ask for a phone number and PIN and store them in Keychain."""
     if not sys.stdin.isatty():
@@ -84,9 +94,15 @@ def setup_credentials() -> None:
         return
 
     try:
+        import session_login
+
+        PAUSE.parent.mkdir(exist_ok=True)
+        PAUSE.touch()
+        session_login.clear_session()
         keyring.set_password(SERVICE_NAME, PHONE_ACCOUNT, normalized_phone)
         keyring.set_password(SERVICE_NAME, PIN_ACCOUNT, pin)
-    except keyring.errors.KeyringError:
+        PAUSE.unlink()
+    except (OSError, keyring.errors.KeyringError):
         print("Could not save to the macOS Keychain. Nothing was printed.")
         return
 
@@ -103,6 +119,11 @@ def login_if_needed(page) -> bool:
         print("Login status is unknown. Manual intervention is required.")
         return False
 
+    if not trusted_page(page) or _needs_manual_intervention(page):
+        return False
+    if PAUSE.exists():
+        print("Automatic PIN login paused. Verify credentials with python login.py setup.")
+        return False
     if passport.is_welcome_screen(page):
         print("Welcome screen found.")
         if not _open_sign_in_form(page):
@@ -118,6 +139,8 @@ def login_if_needed(page) -> bool:
     if _report_if_login_error(page, submitted=False):
         return False
 
+    if not trusted_page(page):
+        return False
     secrets = _load_credentials()
     if secrets is None:
         return False
@@ -134,15 +157,25 @@ def login_if_needed(page) -> bool:
     if _report_if_login_error(page, submitted=False):
         return False
 
+    if not trusted_page(page) or _needs_manual_intervention(page):
+        return False
+    # Atomic claim survives a crash or an ambiguous response across tasks.
     try:
-        page.locator("#login #loginBtn").click()
+        PAUSE.parent.mkdir(exist_ok=True)
+        PAUSE.touch(exist_ok=False)
+    except OSError:
+        print("Cannot reserve a single PIN attempt. Stopped.")
+        return False
+    try:
+        page.locator("#login.ui-page-active #loginBtn").click()
         print("Clicked Sign In.")
     except Error:
         print("Could not click Sign In. Manual intervention is required.")
         return False
 
     result = _wait_for_sign_in(page)
-    if result is True:
+    if result is True and trusted_page(page):
+        PAUSE.unlink(missing_ok=True)
         print("Signed in.")
         return True
     if _visible_login_error(page) is not None:
@@ -202,6 +235,8 @@ def _fill_login_form(page, phone: str, pin: str) -> bool:
     pin_box.wait_for(state="visible", timeout=10000)
     form.locator("#loginBtn").wait_for(state="visible", timeout=10000)
 
+    if not trusted_page(page):
+        return False
     if phone_box.is_disabled():
         if not _phones_match(phone_box.input_value(), phone):
             # Change Number opens the verification screen, which sends a text
@@ -213,6 +248,8 @@ def _fill_login_form(page, phone: str, pin: str) -> bool:
     else:
         phone_box.fill(phone)
 
+    if not trusted_page(page):
+        return False
     pin_box.fill(pin)
     print("Filled the PIN.")
     return True
@@ -339,7 +376,11 @@ def main() -> None:
     if command == "setup":
         setup_credentials()
         return
+    if command == "restore":
+        passport.open_passport_site(restore_only=True)
+        return
     if command:
+        print("       python login.py restore")
         print("Usage: python login.py setup")
         print("       python login.py")
         return

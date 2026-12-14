@@ -624,3 +624,135 @@ def test_scheduler_lock_is_gitignored() -> None:
         check=False,
     )
     assert completed.returncode == 0
+
+
+@pytest.mark.parametrize(("status", "code", "expected"), [
+    ("succeeded", "PREPARED", "No parking session was started"),
+    ("succeeded", "PAYMENT_NOT_REQUIRED", "no payment is required right now"),
+    ("failed", "AUTH_REQUIRED", "Sign-in failed"),
+    ("failed", "ZONE_NOT_FOUND", "parking zone"),
+    ("failed", "VEHICLE_NOT_FOUND", "vehicle"),
+    ("failed", "CHECKOUT_MISMATCH", "fee"),
+    ("failed", "PAYMENT_BOUNDARY", "Stopped before payment"),
+    ("failed", "UNEXPECTED_LAYOUT", "dialog"),
+    ("failed", "BROWSER_FAILURE", "Browser error"),
+    ("failed", "EXPIRED", "expired"),
+    ("failed", "unknown", "Task failed"),
+])
+def test_notification_uses_safe_result_text(status, code, expected):
+    from dataclasses import replace
+    from scheduling.notifications import notification_text
+
+    task = replace(_pending("test", vehicle="PRIVATE123"), executor="browser",
+                   status=status, execution_note=f"{code}: confidential")
+    label, body = notification_text(task)
+    assert label == "Zone 6840 · Scheduled for 18:00 EDT"
+    assert expected in body
+    assert "PRIVATE123" not in label + body
+    assert "confidential" not in label + body
+
+
+def test_notifications_follow_saved_results_only(tmp_path):
+    from scheduling.notifications import notification_text
+
+    first = _pending("first")
+    store = _save(tmp_path, first, _pending("second", when="2030-06-15 18:10"))
+    store.claim_next(first.scheduled_at, "dry_run")
+    results = []
+    def collect(task):
+        results.append((store.get(task.id).status, notification_text(task)[1]))
+
+    when = first.scheduled_at + timedelta(minutes=20)
+    run_due(store, DryRunExecutor(), when, notify=collect)
+    run_due(store, DryRunExecutor(), when, notify=collect)
+    assert [status for status, body in results] == ["failed", "succeeded"]
+    assert "interrupted" in results[0][1]
+    assert "Dry run completed" in results[1][1]
+
+
+def test_alert_error_does_not_retry_or_mask_failure(tmp_path, capsys):
+    first = _pending("a")
+    store = _save(tmp_path, first, _pending("b"))
+    executor = RecordingExecutor(RuntimeError("error"))
+    alerts = []
+    def unavailable(task):
+        alerts.append(task.status)
+        raise OSError("private notification error")
+
+    for _ in range(2):
+        run_due(store, executor, first.scheduled_at, notify=unavailable)
+    assert alerts == ["failed", "failed"]
+    assert len(executor.calls) == 2
+    output = capsys.readouterr().out
+    assert "Notification unavailable" in output
+    assert "private notification error" not in output
+
+
+@pytest.mark.parametrize(("primary", "flags", "expected"), [
+    (True, [], 1), (True, ["--no-notify"], 0),
+    (False, [], 0), (False, ["--notify"], 1),
+])
+def test_notification_cli(tmp_path, monkeypatch, primary, flags, expected):
+    store = _save(tmp_path, _pending("demo"))
+    if primary:
+        monkeypatch.setattr("scheduling.cli.DEFAULT_DATABASE", store.path)
+    calls = []
+    monkeypatch.setattr("scheduling.notifications.subprocess.run",
+                        lambda args, **kw: calls.append(args))
+    args = ["scheduler", "run", "--db", str(store.path), "--now", "2030-06-15T22:00:00Z"]
+    assert scheduling_main(args + flags) == 0
+    assert len(calls) == expected
+    if expected:
+        assert calls[0][0] == "/usr/bin/osascript"
+        assert "Dry run completed" in calls[0][-1]
+
+
+@pytest.mark.parametrize("banner", [True, False])
+def test_dialog_and_banner_are_bounded_and_run_after_scheduler_lock(tmp_path, monkeypatch, banner):
+    from scheduling.notifications import notify_task
+
+    task = _pending("test")
+    store = _save(tmp_path, task)
+    calls = []
+    def record(args, **kwargs):
+        calls.append((args, kwargs, run_due(store, DryRunExecutor(), task.scheduled_at).busy))
+
+    monkeypatch.setattr("scheduling.notifications.subprocess.run", record)
+    run_due(store, DryRunExecutor(), task.scheduled_at, notify=lambda t: notify_task(t, banner=banner))
+    (command, options, busy), = calls
+    assert not busy
+    assert ("display notification" if banner else "giving up after 15") in command[2]
+    if not banner:
+        assert 'buttons {"OK"}' in command[2]
+    assert options["timeout"] <= 20
+
+
+def test_activity_failure_is_private_and_persistent(tmp_path):
+    from scheduling.activity import timeline
+
+    task = _pending("failed")
+    store = _save(tmp_path, task)
+    run_due(store, RecordingExecutor(RuntimeError("AUTH_REQUIRED: private data")), task.scheduled_at)
+    events = timeline(*TaskStore(store.path).activity(task.id))
+    assert [e["label"] for e in events] == [
+        "Task created", "Scheduler picked up task", "Sign-in required",
+    ]
+    assert events[-1]["kind"] == "failed"
+    assert "private data" not in str(events)
+
+
+def test_activity_cancellation_and_recovery(tmp_path):
+    from scheduling.activity import timeline
+
+    canceled, interrupted = _pending("canceled"), _pending("interrupted")
+    store = _save(tmp_path, canceled, interrupted)
+    store.cancel(canceled.id)
+    event = timeline(*store.activity(canceled.id))[-1]
+    assert event["label"] == "Task canceled"
+    assert event["at"] is not None
+    assert timeline(store.get(canceled.id), [])[-1]["at"] is None
+    store.claim_next(interrupted.scheduled_at, "dry_run")
+    run_due(store, DryRunExecutor(), interrupted.scheduled_at + timedelta(minutes=1))
+    events = timeline(*store.activity(interrupted.id))
+    assert events[-2]["label"] == "Interrupted run detected"
+    assert events[-1]["kind"] == "failed"

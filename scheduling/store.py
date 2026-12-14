@@ -9,6 +9,7 @@ import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 
+from scheduling.activity import Step
 from scheduling.model import (
     CANCELED,
     FAILED,
@@ -17,6 +18,7 @@ from scheduling.model import (
     SUCCEEDED,
     ScheduledTask,
     SchedulingError,
+    next_occurrence,
 )
 
 DEFAULT_DATABASE = Path(__file__).resolve().parent.parent / "data" / "tasks.sqlite"
@@ -36,10 +38,19 @@ CREATE TABLE IF NOT EXISTS parking_tasks (
     started_at TEXT,
     finished_at TEXT,
     executor TEXT,
-    execution_note TEXT
+    execution_note TEXT,
+    repeat_days TEXT NOT NULL DEFAULT '',
+    series_id TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_parking_tasks_status_time
     ON parking_tasks (status, scheduled_at);
+CREATE TABLE IF NOT EXISTS task_activity (
+    seq INTEGER PRIMARY KEY,
+    task_id TEXT NOT NULL REFERENCES parking_tasks(id),
+    recorded_at TEXT NOT NULL,
+    step TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_task_activity ON task_activity (task_id, seq);
 """
 
 _ADDED_COLUMNS = (
@@ -47,6 +58,8 @@ _ADDED_COLUMNS = (
     ("finished_at", "TEXT"),
     ("executor", "TEXT"),
     ("execution_note", "TEXT"),
+    ("repeat_days", "TEXT NOT NULL DEFAULT ''"),
+    ("series_id", "TEXT"),
 )
 
 
@@ -64,25 +77,41 @@ class TaskStore:
     def __init__(self, path: Path = DEFAULT_DATABASE) -> None:
         self.path = path
 
-    def add(self, task: ScheduledTask) -> None:
+    def add(self, task: ScheduledTask, *, prevent_duplicate: bool = False) -> None:
         """Insert one pending task."""
         if task.status != PENDING:
             raise SchedulingError("Only a pending task can be saved.")
         with self._connection(create=True) as connection:
-            try:
-                connection.execute(
-                    """
-                    INSERT INTO parking_tasks (
-                        id, zone_number, vehicle, duration_minutes, scheduled_at,
-                        timezone, fold, status, created_at, max_charge_cents,
-                        started_at, finished_at, executor, execution_note
-                    )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    _row(task),
+            if prevent_duplicate:
+                connection.execute("BEGIN IMMEDIATE")
+                matches = connection.execute(
+                    "SELECT vehicle FROM parking_tasks WHERE scheduled_at = ? AND status IN (?, ?)",
+                    (_stamp(task.scheduled_at), PENDING, RUNNING),
                 )
+                if any(_vehicle_key(row["vehicle"]) == _vehicle_key(task.vehicle) for row in matches):
+                    raise SchedulingError("This vehicle already has a task at that time. Check Upcoming.")
+            try:
+                _insert(connection, task)
             except sqlite3.IntegrityError:
                 raise SchedulingError("A task with this id is already saved.") from None
+
+    def has_browser_conflict(self, task: ScheduledTask) -> bool:
+        """Reject overlapping browser runs for the same vehicle in this database."""
+        with self._connection(create=False) as connection:
+            rows = connection.execute(
+                """SELECT vehicle, scheduled_at, duration_minutes FROM parking_tasks
+                   WHERE id != ? AND executor = 'browser' AND status IN (?, ?, ?)
+                   AND COALESCE(execution_note, '') NOT LIKE 'DUPLICATE_TASK:%'
+                   AND COALESCE(execution_note, '') NOT LIKE 'EXPIRED:%'""",
+                (task.id, RUNNING, SUCCEEDED, FAILED),
+            )
+            for row in rows:
+                if _vehicle_key(row["vehicle"]) != _vehicle_key(task.vehicle):
+                    continue
+                seconds = (task.scheduled_at - _parse_stamp(row["scheduled_at"])).total_seconds()
+                if -task.duration_minutes * 60 < seconds < row["duration_minutes"] * 60:
+                    return True
+        return False
 
     def list_tasks(self, status: str | None = None) -> list[ScheduledTask]:
         """Return saved tasks, soonest scheduled time first."""
@@ -111,7 +140,19 @@ class TaskStore:
             raise TaskNotFound("No task has that id.")
         return _task(row)
 
-    def cancel(self, task_id: str) -> ScheduledTask:
+    def record_step(self, task_id: str, at: datetime, step: Step) -> None:
+        with self._connection(create=False) as connection:
+            _event(connection, task_id, at, step)
+
+    def activity(self, task_id: str):
+        """Read one task and its events from a consistent SQLite snapshot."""
+        if not self.path.exists():
+            raise TaskNotFound("No task has that id.")
+        with self._connection(create=False) as connection:
+            connection.execute("BEGIN")
+            return _activity(connection, task_id)
+
+    def cancel(self, task_id: str, *, stop_series: bool = False) -> ScheduledTask:
         """Mark a pending task canceled and return the updated task."""
         if not self.path.exists():
             raise TaskNotFound("No task has that id.")
@@ -126,7 +167,15 @@ class TaskStore:
                 (CANCELED, task_id, PENDING),
             ).fetchone()
             if row is not None:
-                return _task(row)
+                task = _task(row)
+                now = datetime.now(timezone.utc)
+                step = Step.CANCELED
+                if task.repeat_days:
+                    step = Step.STOPPED if stop_series else Step.SKIPPED
+                _event(connection, task.id, now, step)
+                if not stop_series:
+                    _advance(connection, task, now)
+                return task
             current = connection.execute(
                 "SELECT status FROM parking_tasks WHERE id = ?",
                 (task_id,),
@@ -153,13 +202,16 @@ class TaskStore:
                 WHERE id = (
                     SELECT id FROM parking_tasks
                     WHERE status = ? AND scheduled_at <= ?
+                      AND (repeat_days = '' OR ? = 'dry_run')
                     ORDER BY scheduled_at ASC, id ASC
                     LIMIT 1
                 )
                 RETURNING *
                 """,
-                (RUNNING, started, executor_name, PENDING, started),
+                (RUNNING, started, executor_name, PENDING, started, executor_name),
             ).fetchone()
+            if row is not None:
+                _advance(connection, _task(row), now)
         if row is None:
             return None
         return _task(row)
@@ -205,6 +257,8 @@ class TaskStore:
                 """,
                 (FAILED, _stamp(now), _limit(note), RUNNING),
             ).fetchall()
+            for row in rows:
+                _event(connection, row["id"], now, Step.INTERRUPTED)
         tasks = [_task(row) for row in rows]
         tasks.sort(key=lambda task: (task.started_at or task.scheduled_at, task.id))
         return tasks
@@ -215,9 +269,52 @@ class TaskStore:
         connection = sqlite3.connect(self.path, timeout=5)
         connection.row_factory = sqlite3.Row
         connection.executescript(_SCHEMA)
+        connection.execute("BEGIN IMMEDIATE")
         _migrate(connection)
         connection.commit()
         return _ClosingConnection(connection)
+
+
+def _activity(connection, task_id):
+    row = connection.execute("SELECT * FROM parking_tasks WHERE id = ?", (task_id,)).fetchone()
+    if row is None:
+        raise TaskNotFound("No task has that id.")
+    events = connection.execute(
+        "SELECT recorded_at, step FROM task_activity WHERE task_id = ? ORDER BY seq",
+        (task_id,),
+    ).fetchall()
+    return _task(row), [(_parse_stamp(e["recorded_at"]), Step[e["step"]]) for e in events]
+
+
+def _vehicle_key(value):
+    return " ".join(value.casefold().split())
+
+
+def _event(connection, task_id, at, step):
+    connection.execute(
+        "INSERT INTO task_activity (task_id, recorded_at, step) VALUES (?, ?, ?)",
+        (task_id, _stamp(at), step.name),
+    )
+
+
+def _advance(connection, task, now):
+    # The update and its successor commit together, even if execution later fails.
+    following = next_occurrence(task, now)
+    if following is not None:
+        _insert(connection, following)
+        _event(connection, task.id, now, Step.NEXT)
+
+
+def _insert(connection, task):
+    connection.execute(
+        """
+        INSERT INTO parking_tasks (
+            id, zone_number, vehicle, duration_minutes, scheduled_at,
+            timezone, fold, status, created_at, max_charge_cents,
+            started_at, finished_at, executor, execution_note, repeat_days, series_id
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, _row(task),
+    )
 
 
 def _row(task: ScheduledTask) -> tuple:
@@ -236,6 +333,8 @@ def _row(task: ScheduledTask) -> tuple:
         None if task.finished_at is None else _stamp(task.finished_at),
         task.executor,
         task.execution_note,
+        task.repeat_days,
+        task.series_id,
     )
 
 
@@ -255,6 +354,8 @@ def _task(row: sqlite3.Row) -> ScheduledTask:
         finished_at=_optional_stamp(row["finished_at"]),
         executor=row["executor"],
         execution_note=row["execution_note"],
+        repeat_days=row["repeat_days"],
+        series_id=row["series_id"],
     )
 
 
@@ -285,7 +386,7 @@ def _limit(note: str) -> str:
 
 
 def _migrate(connection: sqlite3.Connection) -> None:
-    """Add execution columns to a database created before they existed."""
+    """Add missing execution and recurrence fields without changing old tasks."""
     existing = {row["name"] for row in connection.execute("PRAGMA table_info(parking_tasks)")}
     for name, kind in _ADDED_COLUMNS:
         if name not in existing:

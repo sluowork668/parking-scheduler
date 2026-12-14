@@ -123,7 +123,7 @@ def test_browser_log_masks_a_plate_and_names_preparation() -> None:
     assert "Dry run" not in text
 
 
-def test_executor_source_does_not_automate_login_or_payment() -> None:
+def test_executor_delegates_login_and_never_clicks_payment() -> None:
     source = (ROOT / "browser_executor.py").read_text()
     for banned in ("login_if_needed", "keyring", "getpass", "storage_state", ".click("):
         assert banned not in source
@@ -226,15 +226,14 @@ def test_checkout_fee_above_the_maximum_is_a_mismatch(page) -> None:
     PAGES.assert_payment_controls_untouched(PAGES.click_counts(page))
 
 
-def test_checkout_fee_within_the_maximum_stays_unpaid(page) -> None:
+def test_convenience_fee_alone_does_not_confirm_the_total(page) -> None:
     PAGES.open_app(page)
     _add_duration_note(page, "convenienceFeeBreakMessageDuration", "Convenience fee $2.50")
 
     report = run_preparation(page, _parking(), max_charge_cents=1200)
 
-    assert report.code == PREPARED
-    assert "within the maximum of $12.00" in report.detail
-    assert "$2.50" in report.detail
+    assert report.code == CHECKOUT_MISMATCH
+    assert "No positive total" in report.detail
     PAGES.assert_payment_controls_untouched(PAGES.click_counts(page))
 
 
@@ -424,6 +423,11 @@ def test_successful_preparation_is_not_run_twice(page, tmp_path, capsys) -> None
     output = capsys.readouterr().out
     assert report.succeeded == 1
     assert calls["n"] == 1
+    _, events = store.activity("once")
+    assert [step.name for _, step in events] == [
+        "OPENED", "AUTH", "SIGNED_IN", "ZONE_SENT", "REMINDER",
+        "ZONE_OK", "VEHICLE", "DURATION", "VERIFIED",
+    ]
     saved = store.get("once")
     assert saved.status == "succeeded"
     assert saved.executor == "browser"
@@ -611,8 +615,9 @@ def test_browser_cli_can_opt_in_without_opening_a_profile(tmp_path, monkeypatch)
         name = "browser"
         max_lateness = None
 
-        def __init__(self, *, allow_profile=False, session_factory=None, log=print) -> None:
+        def __init__(self, *, allow_profile=False, auto_login=False, session_factory=None, log=print) -> None:
             seen["allow_profile"] = allow_profile
+            assert not auto_login
 
         def execute(self, task, started_at):
             return "PREPARED: fixture. Stopped before payment. No parking was purchased."
@@ -658,3 +663,143 @@ def test_browser_cli_can_opt_in_without_opening_a_profile(tmp_path, monkeypatch)
     assert saved.execution_note is not None
     assert saved.execution_note.startswith("PREPARED:")
     assert "No parking was purchased." in saved.execution_note
+
+
+def test_payment_not_required_finishes_once_without_preparing(page, tmp_path, capsys):
+    PAGES.open_app(page, popupTitle="Payment Not Required", popupBody="Private notice")
+    store = TaskStore(tmp_path / "tasks.sqlite")
+    task = _task()
+    store.add(task)
+    executor = BrowserExecutor(session_factory=lambda: _yield_page(page))
+    result = run_due(store, executor, task.scheduled_at)
+    assert result.succeeded == 1
+    assert result.failed == 0
+    saved = store.get(task.id)
+    assert saved.status == "succeeded"
+    _, events = store.activity(task.id)
+    assert [step.name for _, step in events] == [
+        "OPENED", "AUTH", "SIGNED_IN", "ZONE_SENT", "NO_PAYMENT"
+    ]
+    assert saved.execution_note.startswith("PAYMENT_NOT_REQUIRED:")
+    assert "no payment is required right now" in saved.execution_note
+    output = capsys.readouterr().out
+    assert "Result: payment not required" in output
+    assert "prepared, not purchased" not in output
+    assert "Private notice" not in output
+    assert "Manual intervention" not in output
+    assert run_due(store, executor, task.scheduled_at).succeeded == 0
+    counts = PAGES.click_counts(page)
+    assert counts["zoneNext"] == 1
+    assert counts["plateContinue"] == counts["vehicle"] == 0
+    PAGES.assert_payment_controls_untouched(counts)
+
+
+@pytest.mark.parametrize("title,extra", [
+    ("Payment Not Required Later", False),
+    ("Important Notice", False),
+    ("Payment Not Required", True),
+])
+def test_ambiguous_notice_does_not_skip_payment_check(page, title, extra):
+    PAGES.open_app(page, popupTitle=title, popupBody="Payment Not Required", extraDialog=extra)
+    report = run_preparation(page, _parking())
+    assert not report.ok
+    assert report.code == UNEXPECTED_LAYOUT
+    PAGES.assert_payment_controls_untouched(PAGES.click_counts(page))
+
+
+def test_existing_no_payment_notice_does_not_apply_to_new_zone(page):
+    PAGES.open_app(page, popupTitle="Payment Not Required")
+    page.evaluate("() => { show('zoneEntry'); openPopup(); }")
+    report = run_preparation(page, _parking())
+    assert not report.ok
+    assert report.code == UNEXPECTED_LAYOUT
+    assert PAGES.click_counts(page)["zoneNext"] == 0
+
+
+def test_auto_login_is_explicit_and_stops_on_failure(page, monkeypatch):
+    import session_login
+
+    PAGES.open_app(page)
+    called = []
+    def deny(tab, *, allow_pin):
+        called.append(allow_pin)
+        return False
+
+    monkeypatch.setattr(session_login, "ensure_signed_in", deny)
+    with pytest.raises(ValueError):
+        BrowserExecutor(auto_login=True)
+    executor = BrowserExecutor(allow_profile=True, auto_login=True, session_factory=lambda: _yield_page(page))
+    with pytest.raises(PreparationError) as error:
+        executor.execute(_task(), NOW)
+    assert error.value.code == AUTH_REQUIRED
+    assert called == [True]
+    assert PAGES.click_counts(page)["zoneNext"] == 0
+
+
+def test_auto_login_requires_profile_before_opening_task_db(tmp_path):
+    db = tmp_path / "locked.sqlite"
+    assert scheduling_main(["scheduler", "run", "--db", str(db), "--executor", "browser",
+                            "--allow-browser", "--auto-login"]) != 0
+    assert not db.exists()
+
+
+@pytest.mark.parametrize("shown,allowed", [
+    ("Total: $5.00", True), ("Total due $4.99", True),
+    ("Total $5.01", False), ("Total: $1,250.00", False),
+    ("Total: $2.5", False), ("Total: $0.00", False),
+    ("Total: $4.00\nTotal: $4.00", False), ("Subtotal: $3.50", False),
+    ("Total: $3.50 plus tax", False), ("", False),
+])
+def test_total_verification(page, shown, allowed):
+    PAGES.open_app(page)
+    assert parking.prepare_parking_session(page, _parking())
+    for i, text in enumerate(shown.splitlines()):
+        _add_duration_note(page, f"price{i}", text)
+    result = browser_executor._validate_checkout(page, _parking(), 500)
+    assert result.ok is allowed
+    if allowed:
+        assert "Payment is disabled" in result.detail
+        assert "within the maximum of $5.00" in result.detail
+    else:
+        assert result.code == CHECKOUT_MISMATCH
+    PAGES.assert_payment_controls_untouched(PAGES.click_counts(page))
+
+
+def test_wrong_vehicle_and_late_active_session_block_checkout(page):
+    PAGES.open_app(page)
+    assert parking.prepare_parking_session(page, _parking())
+    _add_duration_note(page, "checkoutVehicle", "Private vehicle")
+    result = browser_executor._validate_checkout(page, _parking(), None)
+    assert result.code == CHECKOUT_MISMATCH
+    assert "Private" not in result.detail
+    _add_duration_note(page, "sessionItems", "Active")
+    assert browser_executor._validate_checkout(page, _parking(), None).code == PAYMENT_BOUNDARY
+    PAGES.assert_payment_controls_untouched(PAGES.click_counts(page))
+
+
+def test_overlapping_browser_run_blocked_before_launch(tmp_path):
+    store = TaskStore(tmp_path / "test.sqlite")
+    first = _task("one")
+    store.add(first)
+    store.claim_next(first.scheduled_at, "browser")
+    store.finish(first.id, status="succeeded", finished_at=first.scheduled_at, note="PREPARED")
+    later = replace(_task("two", "blue  CAR"), scheduled_at=first.scheduled_at + timedelta(minutes=30))
+    store.add(later)
+    executor = BrowserExecutor(session_factory=lambda: pytest.fail("Browser opened"))
+    report = run_due(store, executor, later.scheduled_at)
+    assert report.failed == 1
+    assert store.get(later.id).execution_note.startswith("DUPLICATE_TASK:")
+
+
+def test_checked_preparation_ends_without_review_or_payment(page, tmp_path):
+    PAGES.open_app(page)
+    _add_duration_note(page, "checkoutTotal", "Total: $5.00")
+    task = _task(max_charge="5.00")
+    store = TaskStore(tmp_path / "tasks.sqlite")
+    store.add(task)
+    executor = BrowserExecutor(session_factory=lambda: _yield_page(page))
+    assert run_due(store, executor, task.scheduled_at).succeeded == 1
+    saved, events = store.activity(task.id)
+    assert [step.name for _, step in events][-2:] == ["LIMIT_OK", "VERIFIED"]
+    assert "review" not in saved.execution_note.lower()
+    PAGES.assert_payment_controls_untouched(PAGES.click_counts(page))

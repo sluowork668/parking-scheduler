@@ -8,6 +8,7 @@ are passed, and that path stops before payment.
 import argparse
 import sys
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 
 from scheduling.executor import build_executor
@@ -30,6 +31,7 @@ from scheduling.model import (
     format_when,
     plan_task,
 )
+from scheduling.notifications import notify_task
 from scheduling.runner import run_due
 from scheduling.store import DEFAULT_DATABASE, TaskStore
 
@@ -39,6 +41,10 @@ def main(argv: list[str] | None = None) -> int:
     parser = _parser()
     args = parser.parse_args(argv)
     try:
+        if args.command == "dashboard":
+            from dashboard.server import main as dashboard_main
+
+            return dashboard_main()
         if args.command == "scheduler":
             return _scheduler(args)
         if args.command == "task":
@@ -76,6 +82,7 @@ def _parser() -> argparse.ArgumentParser:
         ),
     )
     commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("dashboard", help="Open the dashboard on this Mac.")
     task = commands.add_parser("task", help="Create, list, show, or cancel a saved task.")
     actions = task.add_subparsers(dest="task_command", required=True)
 
@@ -129,6 +136,7 @@ def _parser() -> argparse.ArgumentParser:
         parents=[common],
         help="Cancel a pending task after confirmation.",
     )
+    cancel.add_argument("--series", action="store_true", help="Stop all future occurrences.")
     cancel.add_argument("task_id", help="Task id to cancel.")
     cancel.add_argument(
         "--yes",
@@ -177,8 +185,13 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help=(
             "Reuse the saved Passport browser profile. Off by default. "
-            "This does not type a password."
+            "This alone does not type a password."
         ),
+    )
+    run.add_argument(
+        "--auto-login",
+        action="store_true",
+        help="Restore Passport session, then try Keychain once. Requires --allow-profile.",
     )
     run.add_argument(
         "--allow-saved-tasks",
@@ -187,6 +200,18 @@ def _parser() -> argparse.ArgumentParser:
             "Let a browser run use data/tasks.sqlite. "
             "Without this flag, point --db at a temporary file."
         ),
+    )
+    run.add_argument(
+        "--notify",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Send macOS task results. On by default for the main database only.",
+    )
+    run.add_argument(
+        "--notification-style",
+        choices=("dialog", "banner"),
+        default="dialog",
+        help="Use a 15-second pop-up or a Notification Center banner.",
     )
     run.add_argument(
         "--now",
@@ -239,12 +264,16 @@ def _scheduler(args) -> int:
 
 
 def _run(args) -> int:
+    if args.auto_login and (args.executor != "browser" or not args.allow_profile):
+        raise SchedulingError("--auto-login requires --executor browser and --allow-profile.")
     if args.executor == "browser":
         _require_browser_opt_in(args)
     now = datetime.now(timezone.utc) if args.now is None else _parse_clock(args.now)
     store = TaskStore(args.db or DEFAULT_DATABASE)
-    executor = build_executor(args.executor, allow_profile=args.allow_profile)
-    run_due(store, executor, now)
+    executor = build_executor(args.executor, allow_profile=args.allow_profile, auto_login=args.auto_login)
+    enabled = args.notify if args.notify is not None else store.path.resolve() == DEFAULT_DATABASE.resolve()
+    notify = partial(notify_task, banner=args.notification_style == "banner") if enabled else None
+    run_due(store, executor, now, notify=notify)
     return 0
 
 
@@ -347,7 +376,7 @@ def _create(args, store: TaskStore) -> int:
         if decision != "yes":
             print("Task was not saved.")
             return 1
-    store.add(task)
+    store.add(task, prevent_duplicate=True)
     print(f"Task saved: {task.id}")
     print(f"Database: {store.path}")
     return 0
@@ -374,6 +403,9 @@ def _cancel(args, store: TaskStore) -> int:
         print(f"This task is already {task.status}.")
         return 1
     summary = format_details(task) + "\nCanceling does not open Passport."
+    if task.repeat_days:
+        summary += ("\nThis stops the entire series." if args.series
+                    else "\nThis skips one occurrence. Use --series to stop repeating.")
     if args.yes:
         print(summary)
     else:
@@ -384,7 +416,7 @@ def _cancel(args, store: TaskStore) -> int:
         if decision != "yes":
             print("Task was not canceled.")
             return 1
-    updated = store.cancel(task.id)
+    updated = store.cancel(task.id, stop_series=args.series)
     print(f"Task canceled: {updated.id}")
     return 0
 

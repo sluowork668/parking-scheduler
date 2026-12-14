@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 340 220" fill="none">
+<defs>
+ <pattern id="windows" width="15" height="18" patternUnits="userSpaceOnUse"><path d="M4 5h6v9H4z" fill="#c3d9ff"/></pattern>
+ <g id="wheel"><circle r="18" fill="#122850"/><circle r="10" fill="#eaf3ff"/><circle r="5" fill="#8097ba"/></g>
+ <g id="tree"><path d="M0 0v-62" stroke="#203d75" stroke-width="5"/><path d="M0-31C-38-31-13-111 0-111S38-31 0-31" fill="#4371cd"/><path d="M0-31v-52m0 31 11-13M0-64l-8-9" stroke="#284e9b" stroke-width="3" stroke-linecap="round"/></g>
+</defs>
+<circle cx="187" cy="107" r="83" fill="#fff8dc"/>
+<path d="M37 57h78c-3-10-8-12-17-11C93 24 64 22 59 47 51 43 40 47 37 57M231 30h52q-4-9-13-8c-1-14-23-17-26 1q-10 0-13 7" fill="white"/>
+<path d="M12 170V99h37V80h34v27h29V58h48v32h40V72h48V45h21V32h20v72h19V56h32v114" fill="#a1c2fa"/>
+<path d="M116 60h39v63h-39zm137-12h31v76h-31zm58 14h29v90h-29z" fill="url(#windows)"/>
+<path d="M141 160V97h30v-9h17v9h32v63m58 0V84h49v76" fill="#779fe8"/>
+<use href="#tree" x="298" y="173"/><use href="#tree" transform="translate(72 177) scale(.78)"/>
+<path d="M11 178c0-16 12-24 27-22 3-16 35-18 40-2 15-11 27 2 30 13h152c-1-18 20-24 30-17 7-25 31-27 40-11l10-6v45" fill="#264e9f"/>
+<path d="M0 176h340v44H0" fill="#b6cdf3"/>
+<path d="M0 176h340" stroke="white" stroke-width="6"/>
+<path d="M28 209h50m36 0h64m40 0h61m38 0h37" stroke="#fff" stroke-width="4"/>
+<path d="M253 172V65" stroke="#1b3770" stroke-width="6"/>
+<rect x="230" y="42" width="46" height="49" rx="7" fill="#2459d9" stroke="#fff" stroke-width="4"/>
+<path d="M246 80V55h9a8 8 0 0 1 0 16h-9" stroke="white" stroke-width="6"/>
+<ellipse cx="157" cy="189" rx="119" ry="6" fill="#809ed2"/>
+<path d="M51 173v-19q0-10 12-13l31-7 24-27q6-7 18-7h49q12 0 21 10l21 26 25 8q9 3 9 15v17l-12 5H62q-11-2-11-8" fill="#ffae30" stroke="#192e54" stroke-width="3"/>
+<path d="M55 160h203v15H55" fill="#f38a21"/>
+<path d="m104 134 21-23q3-4 12-4h17v27zm58 0v-27h21q9 0 15 7l16 20z" fill="#213960"/>
+<path d="m112 131 18-20h13l-17 20zm66-20h7l14 20h-7z" fill="#49658c"/>
+<path d="M157 139v30m-44 0h78" stroke="#c66916" stroke-width="2"/>
+<path d="M171 143h10m-51 0h10" stroke="#192e54" stroke-width="3" stroke-linecap="round"/>
+<path d="M51 151h14v8H51" fill="#d84336"/><path d="M258 150h-16l4 8h14" fill="#fff6d5"/>
+<path d="M49 169h18m178 0h18" stroke="#1a3054" stroke-width="6" stroke-linecap="round"/>
+<use href="#wheel" x="91" y="173"/><use href="#wheel" x="219" y="173"/>
+</svg>

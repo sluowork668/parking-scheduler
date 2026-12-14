@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Parking Agent</title>
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <link rel="icon" href="street.svg" />
+    <link rel="stylesheet" href="app.css" />
+    <script defer src="app.js"></script>
+  </head>
+  <body>
+    <header>
+      <div class="wrap">
+        <div class="brand"><span class="logo">P</span>Parking Agent</div>
+        <div class="local"><i></i><span id="connection">Connecting…</span></div>
+      </div>
+    </header>
+    <main class="wrap">
+      <div class="heading">
+        <h1>Parking schedule</h1>
+        <span id="today"></span>
+      </div>
+      <section class="stats" aria-label="Task statistics">
+        <div class="card metric">
+          <span>Total Tasks</span>
+          <strong id="totalCount">—</strong>
+          <svg aria-hidden="true" viewBox="0 0 24 24">
+            <path d="M9 6h11M9 12h11M9 18h11M4 6h.5M4 12h.5M4 18h.5" />
+          </svg>
+        </div>
+        <div class="card metric">
+          <span>Completed</span>
+          <strong id="completedCount">—</strong>
+          <svg aria-hidden="true" viewBox="0 0 24 24">
+            <circle cx="12" cy="12" r="9" />
+            <path d="m8 12 3 3 5-6" />
+          </svg>
+        </div>
+        <div class="card metric">
+          <span>Dry Run Success Rate</span>
+          <strong id="successRate">—</strong>
+          <svg aria-hidden="true" viewBox="0 0 24 24">
+            <path d="M4 20v-6m5 6V9m5 11v-8m5 8V4" />
+          </svg>
+        </div>
+        <div class="card metric">
+          <span>Upcoming</span>
+          <strong id="upcomingCount">—</strong>
+          <svg aria-hidden="true" viewBox="0 0 24 24">
+            <rect x="3" y="5" width="18" height="16" rx="3" />
+            <path d="M7 3v4m10-4v4M3 10h18m-13 5h2" />
+          </svg>
+        </div>
+      </section>
+      <div class="layout">
+        <section class="card setup">
+          <h2>New task</h2>
+          <form id="form">
+            <label
+              >Parking zone<input
+                name="zone"
+                id="zone"
+                autocomplete="off"
+                inputmode="numeric"
+                pattern="[0-9]+"
+                required
+                placeholder="Enter zone number"
+                list="zones"
+            /></label>
+            <datalist id="zones"></datalist>
+            <label
+              >Vehicle<input
+                name="vehicle"
+                id="vehicle"
+                autocomplete="off"
+                list="vehicles"
+                maxlength="120"
+                required
+                placeholder="Choose or enter vehicle label"
+            /></label>
+            <datalist id="vehicles"></datalist>
+            <div class="pair">
+              <label>Date<input name="date" id="date" type="date" required /></label>
+              <label
+                >Start time<input name="time" id="time" type="time" required value="08:00"
+              /></label>
+            </div>
+            <small>Eastern time · America/New_York</small>
+            <label id="foldLabel" hidden
+              >Repeated hour<select id="fold">
+                <option value="">Choose occurrence</option>
+                <option value="first">First (daylight time)</option>
+                <option value="second">Second (standard time)</option>
+              </select></label
+            >
+            <fieldset>
+              <legend>Duration</legend>
+              <div class="durations">
+                <button type="button" data-min="30">30 min</button>
+                <button type="button" data-min="60">1 hr</button>
+                <button type="button" data-min="120" aria-pressed="true">2 hrs</button>
+                <button type="button" data-min="">Custom</button>
+              </div>
+              <label hidden id="custom"
+                >Minutes<input id="minutes" type="number" min="1" step="1" value="120" required
+              /></label>
+            </fieldset>
+            <label
+              >Repeat
+              <select id="repeat">
+                <option value="never">Never</option>
+                <option value="daily">Every day</option>
+                <option value="weekdays">Every weekday</option>
+                <option value="weekly" id="weekly">Every week</option>
+                <option value="saturday">Every Saturday</option>
+                <option value="custom">Custom</option>
+              </select></label
+            >
+            <fieldset id="week" hidden>
+              <legend>Repeat on</legend>
+              <div id="days"></div>
+            </fieldset>
+            <small id="preview" aria-live="polite" hidden></small>
+            <details class="safety">
+              <summary>Payment Safety</summary>
+              <label
+                >Maximum charge (USD)<input
+                  id="maxCharge"
+                  inputmode="decimal"
+                  autocomplete="off"
+                  maxlength="15"
+                  placeholder="Optional, e.g. 12.50"
+              /></label>
+              <small
+                >Per occurrence, including fees. Dry runs save the limit without checking prices.
+                Payments are disabled.</small
+              >
+            </details>
+            <p role="alert" id="error" hidden></p>
+            <button class="primary" id="save"><span>+</span> Schedule dry run</button>
+          </form>
+        </section>
+        <div class="right">
+          <section class="hero">
+            <div>
+              <div class="mode">DRY RUN MODE</div>
+              <h2>Plan ahead</h2>
+              <p>Simulate a task on this Mac. No parking session or payment will start.</p>
+            </div>
+            <img alt="" src="street.svg" />
+          </section>
+          <section class="card activity">
+            <div class="line">
+              <h2>Tasks</h2>
+              <button id="refresh" aria-label="Refresh tasks" title="Refresh tasks">
+                <svg viewBox="0 0 24 24"><path d="M20 10a8 8 0 1 0-.7 6M20 4v6h-6" /></svg>
+              </button>
+            </div>
+            <nav aria-label="Filter tasks">
+              <button data-filter="all" aria-pressed="true">All</button
+              ><button data-filter="upcoming">Upcoming</button
+              ><button data-filter="history">History</button>
+            </nav>
+            <div id="tasks">Loading…</div>
+          </section>
+        </div>
+      </div>
+    </main>
+    <dialog id="detail" aria-labelledby="title">
+      <div class="line">
+        <h2 id="title">Task details</h2>
+        <button id="close" aria-label="Close">×</button>
+      </div>
+      <dl></dl>
+      <p id="note"></p>
+      <section class="safety-status" aria-labelledby="safetyTitle">
+        <div class="line">
+          <h3 id="safetyTitle">Payment Safety</h3>
+          <span>Payment disabled</span>
+        </div>
+        <p id="safetyText"></p>
+      </section>
+      <section class="activity-log" aria-labelledby="logTitle">
+        <div class="line">
+          <h3 id="logTitle">Activity Log</h3>
+          <span id="logMode"></span>
+        </div>
+        <ol id="timeline" aria-live="polite"></ol>
+      </section>
+      <p id="warning" role="alert" hidden></p>
+      <div class="actions">
+        <button id="cancel">Cancel task</button><button id="stop" hidden>Stop series</button
+        ><button id="reuse" class="primary">Use again</button>
+      </div>
+    </dialog>
+    <div id="toast" role="status" hidden></div>
+  </body>
+</html>

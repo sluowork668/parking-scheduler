@@ -8,6 +8,8 @@ import pytest
 from playwright.sync_api import sync_playwright
 
 import login
+import passport
+import session_login
 
 NORMAL_LOGIN_TEXT = (
     "Secure Login Please enter your PIN "
@@ -105,8 +107,11 @@ def browser():
 
 
 @pytest.fixture
-def page(browser):
+def page(browser, monkeypatch, tmp_path):
+    monkeypatch.setattr(login, "PAUSE", tmp_path / "pause")
     tab = browser.new_page()
+    tab.route("**/*", lambda route: route.fulfill(content_type="text/html", body=LOGIN_DOCUMENT))
+    tab.goto(passport.PASSPORT_URL)
     yield tab
     tab.close()
 
@@ -170,3 +175,97 @@ def test_one_submission_stops_when_the_error_appears(page, monkeypatch, capsys) 
     assert "Stopped. The PIN will not be submitted again." in output
     assert "1234" not in output
     assert "5555550100" not in output
+
+
+@pytest.fixture
+def vault(monkeypatch):
+    entries = {}
+    monkeypatch.setattr(login.keyring, "get_password", lambda s, k: entries.get(k))
+    monkeypatch.setattr(login.keyring, "set_password", lambda s, k, v: entries.update({k: v}))
+    monkeypatch.setattr(login.keyring, "delete_password", lambda s, k: entries.pop(k))
+    monkeypatch.setattr(login, "_load_credentials", lambda: pytest.fail("Unexpected PIN request"))
+    return entries
+
+
+SIGNED_IN = '<title>Enter Zone</title><div class="ui-page-active" id="zoneEntry">Zone</div>'
+
+
+def test_restore_session_across_contexts(page, browser, vault, capsys):
+    page.set_content(SIGNED_IN)
+    page.context.add_cookies([dict(name="example", value="mock-session", secure=True,
+                                   httpOnly=True, url=passport.PASSPORT_URL)])
+    assert session_login.ensure_signed_in(page, allow_pin=True)
+    assert session_login.SESSION in vault
+    other = browser.new_page()
+    try:
+        def respond(route):
+            valid = "example=mock-session" in route.request.all_headers().get("cookie", "")
+            route.fulfill(content_type="text/html", body=SIGNED_IN if valid else LOGIN_DOCUMENT)
+        other.route("**/*", respond)
+        other.goto(passport.PASSPORT_URL)
+        assert passport.check_login_status(other) is False
+        assert session_login.ensure_signed_in(other, allow_pin=True)
+        assert passport.check_login_status(other) is True
+        assert "mock-session" not in capsys.readouterr().out
+    finally:
+        other.close()
+
+
+def test_expired_session_falls_back_once_then_pauses(page, vault, monkeypatch):
+    vault[session_login.SESSION] = '{"saved":0,"cookies":[]}'
+    monkeypatch.setattr(login, "_load_credentials", lambda: ("5555550100", "1234"))
+    page.evaluate("window.errorAfterClick = 'Invalid PIN'")
+    assert not session_login.ensure_signed_in(page, allow_pin=True)
+    assert page.evaluate("window.signInClicks") == 1
+    assert login.PAUSE.exists()
+    assert session_login.SESSION not in vault
+    page.reload()
+    assert not session_login.ensure_signed_in(page, allow_pin=True)
+    assert page.evaluate("window.signInClicks") == 0
+
+
+def test_server_rejects_session_then_login_succeeds(page, vault, monkeypatch):
+    page.set_content(SIGNED_IN)
+    page.context.add_cookies([dict(name="expired", value="mock", secure=True, url=passport.PASSPORT_URL)])
+    assert session_login.ensure_signed_in(page)
+    page.context.clear_cookies()
+    page.route("**/*", lambda route: route.fulfill(content_type="text/html", body=LOGIN_DOCUMENT + """
+        <script>document.querySelector('#loginBtn').onclick = () => {
+        document.title = 'Enter Zone'; document.querySelector('#login').id = 'zoneEntry'
+        }</script>"""))
+    page.reload()
+    monkeypatch.setattr(login, "_load_credentials", lambda: ("5555550100", "1234"))
+    assert session_login.ensure_signed_in(page, allow_pin=True)
+    assert page.evaluate("window.signInClicks") == 1
+    assert not login.PAUSE.exists()
+
+
+def test_restore_only_never_requests_pin(page, vault):
+    assert not session_login.ensure_signed_in(page)
+    assert page.evaluate("window.signInClicks") == 0
+
+
+@pytest.mark.parametrize("screen", ["verify", "mobileVerification", "captcha", "wrong-origin"])
+def test_security_checks_stop_before_keychain(page, screen, vault, monkeypatch):
+    if screen == "wrong-origin":
+        page.goto("https://example.invalid/")
+    elif screen == "captcha":
+        page.evaluate("document.title='CAPTCHA'")
+    else:
+        page.locator("#login").evaluate("(el,id) => el.id=id", screen)
+    monkeypatch.setattr(login.keyring, "get_password", lambda *a: pytest.fail("Keychain accessed"))
+    assert not session_login.ensure_signed_in(page, allow_pin=True)
+    assert page.evaluate("window.signInClicks") == 0
+
+
+def test_setup_resets_pause_and_removes_previous_session(tmp_path, vault, monkeypatch):
+    monkeypatch.setattr(login, "PAUSE", tmp_path / "paused")
+    login.PAUSE.touch()
+    vault[session_login.SESSION] = "old"
+    responses = iter(["5555550100", "1234", "1234"])
+    monkeypatch.setattr(login.sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(login.getpass, "getpass", lambda prompt: next(responses))
+    login.setup_credentials()
+    assert not login.PAUSE.exists()
+    assert session_login.SESSION not in vault
+    assert login.keyring.get_password(login.SERVICE_NAME, login.PIN_ACCOUNT) == "1234"

@@ -139,7 +139,7 @@ def describe_passport_cookies(context) -> str | None:
     return f"{lasting_cookies} with an expiry, {session_cookies} session cookies"
 
 
-def open_passport_site(attempt_login: bool = False, on_ready=None) -> None:
+def open_passport_site(attempt_login: bool = False, on_ready=None, *, restore_only=False) -> None:
     """Open Passport Parking and wait until you press Enter.
 
     attempt_login is used by login.py. on_ready runs only after sign-in
@@ -208,10 +208,12 @@ def open_passport_site(attempt_login: bool = False, on_ready=None) -> None:
             pass
         print(f"Login status: {format_login_status(check_login_status(page))}")
         signed_in = False
-        if attempt_login:
-            import login
+        if attempt_login or restore_only:
+            import session_login
 
-            signed_in = login.login_if_needed(page)
+            signed_in = session_login.ensure_signed_in(page, allow_pin=attempt_login and not restore_only)
+            if restore_only:
+                print("Session restored." if signed_in else "No usable session. No PIN submitted.")
         else:
             print("If you are not signed in, sign in yourself in the browser window.")
             print("This terminal will not ask for your password.")
@@ -230,7 +232,10 @@ def open_passport_site(attempt_login: bool = False, on_ready=None) -> None:
         except (EOFError, KeyboardInterrupt):
             print()
 
-        print(f"Login status before close: {format_login_status(check_login_status(page))}")
+        final_status = check_login_status(page)
+        print(f"Login status before close: {format_login_status(final_status)}")
+        if restore_only and not signed_in and final_status is True:
+            session_login.ensure_signed_in(page, allow_pin=False)
 
         before_close = describe_passport_cookies(context)
         if before_close is not None:

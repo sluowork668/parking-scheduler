@@ -4,9 +4,9 @@ Times are resolved to one exact instant. The browser automation does not
 belong here.
 """
 
-from dataclasses import dataclass
-from datetime import datetime, timezone
-from decimal import Decimal, InvalidOperation
+import re
+from dataclasses import dataclass, replace
+from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -51,6 +51,9 @@ class ScheduledTask:
     finished_at: datetime | None = None
     executor: str | None = None
     execution_note: str | None = None
+    # Monday is 0. Each series has at most one pending occurrence.
+    repeat_days: str = ""
+    series_id: str | None = None
 
     def local_time(self) -> datetime:
         """Return the scheduled wall-clock time in the task's timezone."""
@@ -69,6 +72,7 @@ def plan_task(
     now: datetime,
     task_id: str | None = None,
     created_at: datetime | None = None,
+    repeat_days: str = "",
 ) -> ScheduledTask:
     """Check the inputs and return a pending task. This does not save it."""
     if now.tzinfo is None or now.utcoffset() is None:
@@ -78,14 +82,24 @@ def plan_task(
     label = _vehicle(vehicle)
     minutes = _duration(duration_minutes)
     zone_info = _timezone(timezone_name)
+    if repeat_days:
+        if not re.fullmatch(r"[0-6]{1,7}", repeat_days):
+            raise ValidationError("Choose at least one valid weekday.")
+        repeat_days = "".join(sorted(set(repeat_days)))
+        start = _parse_when(when)
+        offset = next(i for i in range(7) if str((start.weekday() + i) % 7) in repeat_days)
+        when = (start + timedelta(days=offset)).strftime("%Y-%m-%d %H:%M")
     scheduled, used_fold = _scheduled_time(when, zone_info, fold, now)
-    cents = None if max_charge is None else _charge_cents(max_charge)
+    cents = None if max_charge is None else parse_charge_cents(max_charge)
     created = now if created_at is None else created_at
     if created.tzinfo is None or created.utcoffset() is None:
         raise ValidationError("The creation time needs a timezone.")
 
+    identifier = task_id or str(uuid4())
     return ScheduledTask(
-        id=task_id or str(uuid4()),
+        id=identifier,
+        repeat_days=repeat_days,
+        series_id=identifier if repeat_days else None,
         zone_number=zone,
         vehicle=label,
         duration_minutes=minutes,
@@ -96,6 +110,27 @@ def plan_task(
         created_at=created.astimezone(timezone.utc),
         max_charge_cents=cents,
     )
+
+
+def next_occurrence(task: ScheduledTask, now: datetime) -> ScheduledTask | None:
+    """Advance in local calendar days. Skip missed runs and missing DST times."""
+    if not task.repeat_days:
+        return None
+    local = task.local_time()
+    day = max(local.date() + timedelta(days=1), now.astimezone(local.tzinfo).date())
+    for offset in range(15):
+        candidate = day + timedelta(days=offset)
+        if str(candidate.weekday()) not in task.repeat_days:
+            continue
+        wall = datetime.combine(candidate, local.time()).replace(fold=0)
+        aware = wall.replace(tzinfo=local.tzinfo)
+        stamp = aware.astimezone(timezone.utc)
+        if stamp <= now or not _same_wall_time(wall, aware):
+            continue
+        return replace(task, id=str(uuid4()), scheduled_at=stamp, created_at=now, fold=0,
+                       status=PENDING, started_at=None, finished_at=None,
+                       executor=None, execution_note=None)
+    raise SchedulingError("No valid next occurrence was found.")
 
 
 def format_money(cents: int | None) -> str:
@@ -127,6 +162,9 @@ def format_details(task: ScheduledTask) -> str:
         f"  Maximum charge: {format_money(task.max_charge_cents)}",
         f"  Status: {task.status}",
     ]
+    if task.repeat_days:
+        names = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+        lines.append("  Repeat: " + ", ".join(names[int(d)] for d in task.repeat_days))
     if task.executor:
         lines.append(f"  Executor: {task.executor}")
     if task.started_at is not None:
@@ -190,19 +228,19 @@ def _timezone(name: str) -> ZoneInfo:
         raise ValidationError(f"Unknown timezone: {cleaned}") from None
 
 
-def _charge_cents(value: str) -> int:
+def parse_charge_cents(value: str) -> int:
     text = value.strip().removeprefix("$").strip()
-    if not text or not all(character.isdigit() or character == "." for character in text):
+    if not re.fullmatch(r"[0-9]+(?:[.][0-9]+)?", text):
         raise ValidationError("The maximum charge needs to be a positive amount like 12.50.")
-    try:
-        amount = Decimal(text)
-    except InvalidOperation:
-        raise ValidationError("The maximum charge needs to be a positive amount like 12.50.") from None
-    if amount != amount.quantize(Decimal("0.01")):
+    dollars, _, fraction = text.partition(".")
+    if len(fraction) > 2:
         raise ValidationError("The maximum charge can use at most two decimal places.")
-    if amount <= 0:
+    if len(dollars) > 12:
+        raise ValidationError("The maximum charge is too large.")
+    cents = int(dollars) * 100 + int(fraction.ljust(2, "0"))
+    if cents <= 0:
         raise ValidationError("The maximum charge needs to be more than zero.")
-    return int(amount * 100)
+    return cents
 
 
 def _scheduled_time(

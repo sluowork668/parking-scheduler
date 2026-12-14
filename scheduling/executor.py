@@ -9,6 +9,7 @@ import importlib
 from datetime import datetime
 from typing import Protocol
 
+from scheduling.activity import Step, record
 from scheduling.model import SUCCEEDED, ScheduledTask, SchedulingError, format_clock, format_when
 
 ON_TIME_SECONDS = 90
@@ -41,11 +42,12 @@ class DryRunExecutor:
 
     def execute(self, task: ScheduledTask, started_at: datetime) -> str:
         note = describe_timing(task, started_at)
+        record(Step.DRY_RUN)
         self._log(format_execution_log(task, started_at, SUCCEEDED, note))
         return note
 
 
-def build_executor(name: str, *, allow_profile: bool = False) -> TaskExecutor:
+def build_executor(name: str, *, allow_profile: bool = False, auto_login: bool = False) -> TaskExecutor:
     """Return the named executor.
 
     dry_run does not open Passport. browser is loaded only for an explicit
@@ -56,7 +58,7 @@ def build_executor(name: str, *, allow_profile: bool = False) -> TaskExecutor:
         return DryRunExecutor()
     if name == "browser":
         module = importlib.import_module("browser_executor")
-        return module.BrowserExecutor(allow_profile=allow_profile)
+        return module.BrowserExecutor(allow_profile=allow_profile, auto_login=auto_login)
     raise SchedulingError(
         "Only the dry_run executor is available without a browser opt-in. "
         "It does not open Passport or pay."
@@ -116,7 +118,9 @@ def format_execution_log(
         f"  Status: {status}",
     ]
     if task.executor == "browser":
-        if status == SUCCEEDED:
+        if status == SUCCEEDED and note.startswith("PAYMENT_NOT_REQUIRED:"):
+            lines.append("  Result: payment not required, no parking started")
+        elif status == SUCCEEDED:
             lines.append("  Result: prepared, not purchased")
         else:
             lines.append("  Result: not purchased")

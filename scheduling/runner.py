@@ -6,14 +6,17 @@ and is not executed again. Only a still-pending task can run.
 """
 
 import fcntl
+import sqlite3
 from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
+from time import monotonic
 
+from scheduling.activity import recording
 from scheduling.executor import INTERRUPTED_NOTE, TaskExecutor, failure_note, format_execution_log
-from scheduling.model import FAILED, SUCCEEDED, SchedulingError, ValidationError
+from scheduling.model import FAILED, SUCCEEDED, ScheduledTask, SchedulingError, ValidationError
 from scheduling.store import TaskStore
 
 
@@ -37,6 +40,8 @@ def run_due(
     executor: TaskExecutor,
     now: datetime,
     log: Callable[[str], None] = print,
+    *,
+    notify: Callable[[ScheduledTask], None] | None = None,
 ) -> RunReport:
     """Run each pending task whose scheduled time has passed.
 
@@ -50,11 +55,21 @@ def run_due(
         log("No due tasks.")
         return RunReport(0, 0, 0)
 
+    completed = []
     with _exclusive_lock(store.path) as acquired:
         if not acquired:
             log("Scheduler is already running. This pass did nothing.")
             return RunReport(0, 0, 0, busy=True)
-        return _run_locked(store, executor, now, log)
+        report = _run_locked(store, executor, now, log, completed.append)
+
+    # Finish all due tasks and release the database lock before showing UI.
+    if notify is not None:
+        for task in completed:
+            try:
+                notify(task)
+            except Exception:
+                log("Notification unavailable. Task result saved. Check macOS notification settings.")
+    return report
 
 
 def _run_locked(
@@ -62,9 +77,17 @@ def _run_locked(
     executor: TaskExecutor,
     now: datetime,
     log: Callable[[str], None],
+    on_saved: Callable[[ScheduledTask], None],
 ) -> RunReport:
+    # Preserve the injected scheduler clock, including simulated --now runs.
+    origin = monotonic()
+
+    def clock():
+        return now + timedelta(seconds=monotonic() - origin)
+
     interrupted_tasks = store.fail_running(now, INTERRUPTED_NOTE)
     for task in interrupted_tasks:
+        on_saved(task)
         actual = task.started_at or now
         note = task.execution_note or INTERRUPTED_NOTE
         log(format_execution_log(task, actual, task.status, note))
@@ -72,29 +95,42 @@ def _run_locked(
     succeeded = 0
     failed = 0
     while True:
-        task = store.claim_next(now, executor.name)
+        task = store.claim_next(clock(), executor.name)
         if task is None:
             break
         started = task.started_at or now
+
+        def save_step(step):
+            try:
+                store.record_step(task.id, clock(), step)
+            except sqlite3.Error:
+                log("Could not save an activity step. Execution will continue.")
+
         limit = getattr(executor, "max_lateness", None)
         if limit is not None and started - task.scheduled_at > limit:
             note = _expired_note(limit)
+        elif executor.name == "browser" and store.has_browser_conflict(task):
+            note = "DUPLICATE_TASK: An earlier browser run overlaps this vehicle. No parking was purchased."
+        else:
             try:
-                store.finish(task.id, status=FAILED, finished_at=now, note=note)
-            except SchedulingError:
-                pass
-            log(format_execution_log(task, started, FAILED, note))
-            failed += 1
-            continue
+                with recording(save_step):
+                    note = executor.execute(task, started)
+            except Exception as error:
+                note = failure_note(error)
+            else:
+                saved = store.finish(task.id, status=SUCCEEDED, finished_at=clock(), note=note)
+                on_saved(saved)
+                succeeded += 1
+                continue
+
         try:
-            note = executor.execute(task, started)
-        except Exception as error:
-            saved = _record_failure(store, task.id, now, error)
-            log(format_execution_log(task, started, FAILED, saved))
-            failed += 1
-            continue
-        store.finish(task.id, status=SUCCEEDED, finished_at=now, note=note)
-        succeeded += 1
+            saved = store.finish(task.id, status=FAILED, finished_at=clock(), note=note)
+        except SchedulingError:
+            log("Task failure could not be saved.")
+        else:
+            on_saved(saved)
+        log(format_execution_log(task, started, FAILED, note))
+        failed += 1
 
     interrupted = len(interrupted_tasks)
     if succeeded == 0 and failed == 0 and interrupted == 0:
@@ -114,14 +150,6 @@ def _expired_note(limit: timedelta) -> str:
         f"EXPIRED: This task was more than {minutes} minutes late, "
         "so it was not executed. No parking was purchased."
     )
-
-
-def _record_failure(store: TaskStore, task_id: str, now: datetime, error: Exception) -> str:
-    try:
-        saved = store.finish(task_id, status=FAILED, finished_at=now, note=failure_note(error))
-    except SchedulingError:
-        return failure_note(error)
-    return saved.execution_note or failure_note(error)
 
 
 @contextmanager

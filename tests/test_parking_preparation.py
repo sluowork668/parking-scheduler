@@ -499,3 +499,15 @@ def test_payment_controls_are_refused(page) -> None:
     assert page.evaluate("() => window.hits") == []
     assert parking._click(page.locator("#safe"), "yes") is True
     assert page.evaluate("() => window.hits") == ["safe"]
+
+
+def test_standalone_charge_limit():
+    args = ["--vehicle", "Example", "--max-charge"]
+    assert parking._task_from_arguments(args + ["12.50"]).max_charge_cents == 1250
+    assert parking._task_from_arguments(args + ["-1"]) is None
+
+
+def test_payment_controls_with_misleading_labels_are_refused(page):
+    page.set_content('<button id="startParking">Continue</button><button id="next" aria-label="Pay now">Go</button>')
+    assert not parking._click(page.locator("#startParking"), "")
+    assert not parking._click(page.locator("#next"), "")
