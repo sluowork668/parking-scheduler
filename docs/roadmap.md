@@ -21,6 +21,13 @@ Answer two questions first. How much did I spend this month? Which parking zones
 - Keep the desktop API private. Evaluate a secure remote connection or a separate authenticated service. A phone interface alone cannot run tasks while the Mac is off.
 - If execution must continue independently of the Mac, evaluate an always-on host or a managed scheduler and worker. Plan credential storage and duplicate prevention before moving execution.
 
+### 3. Keep Mac Awake
+
+- Add an opt-in dashboard control for a custom duration or until the next task finishes, with a time limit. Start protection immediately while the Mac is awake.
+- Show the power source, active status and end time. Warn about battery drain and remind users to keep the lid open.
+- Let the display turn off and the user lock the screen. Keep protection active if the dashboard tab closes. Release it on cancellation, completion or timeout without changing system settings.
+- Evaluate the built-in macOS `caffeinate -i` command. See the [manual workaround](guide.md#keep-mac-awake-temporarily).
+
 ## Other ideas
 
 Consider vehicle profiles, live task updates, calendar views, advanced settings and multi-user support as demand grows.

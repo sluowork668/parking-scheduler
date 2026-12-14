@@ -106,6 +106,18 @@ The installer asks for confirmation. Pass `--yes` to accept the summary without 
 
 To stop background checks, run `python main.py scheduler uninstall`. This keeps saved tasks. If you move the project, reinstall the agent so its paths are current.
 
+### Keep Mac awake temporarily
+
+Start this command in Terminal **before** leaving the Mac idle. This example prevents idle system sleep for two hours on battery or external power while allowing the screen to lock and turn off.
+
+```bash
+caffeinate -i -t 7200
+```
+
+The timeout is in seconds from launch. Use `28800` for eight hours. Allow time for the task to finish. Keep the command running in its Terminal window. Press Control-C there to end it early. Without `-t`, the request lasts until the process exits.
+
+Keep the lid open and stay logged in to macOS. This command cannot wake a sleeping Mac, prevent shutdown or guarantee battery life. For longer runs, connect power and check **System Settings → Battery → Options → Prevent automatic sleeping on power adapter when the display is off**. The display timers under **Lock Screen** control screen inactivity separately.
+
 ### Task result alerts on this Mac
 
 By default, `scheduler run` shows a Parking Scheduler dialog in English for each newly saved result in `data/tasks.sqlite`, including runs started by launchd. It displays the zone and scheduled local time. Vehicle labels, account details and raw error text stay out of the dialog. Click **OK** or wait 15 seconds to dismiss it.
