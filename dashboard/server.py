@@ -128,7 +128,7 @@ def main():
     except OSError:
         try:
             with urlopen(url, timeout=2) as response:
-                if b"<title>Parking Agent</title>" in response.read(1024):
+                if b"<title>Parking Scheduler</title>" in response.read(1024):
                     webbrowser.open(url)
                     return 0
         except OSError:
@@ -136,7 +136,7 @@ def main():
         print(f"Port {PORT} is unavailable. Close the other server and try again.")
         return 1
     with server:
-        print(f"Parking Agent is running at {url}", flush=True)
+        print(f"Parking Scheduler is running at {url}", flush=True)
         print("Keep this window open. Press Control-C to close the dashboard.")
         webbrowser.open(url)
         try:

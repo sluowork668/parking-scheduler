@@ -35,7 +35,7 @@ class CommandResult:
 
 
 def project_root() -> Path:
-    """Return the parking-agent directory."""
+    """Return the project directory."""
     return Path(__file__).resolve().parent.parent
 
 
@@ -114,7 +114,7 @@ def install_summary() -> str:
     stdout, stderr = log_paths(root)
     return "\n".join(
         [
-            "Install the Parking Agent scheduler for this Mac user.",
+            "Install the Parking Scheduler launch agent for this Mac user.",
             f"  Launch agent: {plist_path()}",
             f"  Python: {scheduler_python(root)}",
             "  Check: every minute while you are logged in and the Mac is awake",
@@ -133,7 +133,7 @@ def uninstall_summary() -> str:
     """Describe what uninstall will remove."""
     return "\n".join(
         [
-            "Remove the Parking Agent scheduler for this Mac user.",
+            "Remove the Parking Scheduler launch agent for this Mac user.",
             f"  Launch agent: {plist_path()}",
             "Saved tasks stay in the database. This does not open Passport.",
         ]

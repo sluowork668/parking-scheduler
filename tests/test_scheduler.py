@@ -724,6 +724,7 @@ def test_dialog_and_banner_are_bounded_and_run_after_scheduler_lock(tmp_path, mo
     assert ("display notification" if banner else "giving up after 15") in command[2]
     if not banner:
         assert 'buttons {"OK"}' in command[2]
+    assert 'with title "Parking Scheduler"' in command[2]
     assert options["timeout"] <= 20
 
 

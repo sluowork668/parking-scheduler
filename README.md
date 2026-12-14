@@ -1,6 +1,6 @@
-# Parking Agent
+# Parking Scheduler
 
-**v0.2.0 · Scheduling & Automation Dashboard**
+**Automated Parking Scheduling and Payment Agent**
 
 A local macOS app for scheduling parking tasks, simulating recurring runs and inspecting how far a browser gets through [Passport Parking](https://park.passportparking.com/).
 
@@ -8,7 +8,7 @@ Set a weekly schedule once, skip a date when plans change, and see what happened
 
 **No parking purchase is made.** Scheduled runs are simulations. A separate, opt-in Playwright workflow can prepare a one-time session and stops before payment.
 
-![Parking Agent dashboard with weekly schedules, dry run statistics and upcoming tasks](docs/images/dashboard.png)
+![Parking Scheduler dashboard with weekly schedules, dry run statistics and upcoming tasks](docs/images/dashboard.png)
 
 *Demo data generated in a temporary database. The dashboard never needs a Passport login.*
 
@@ -23,7 +23,7 @@ python -m pip install -r requirements.txt
 python main.py dashboard
 ```
 
-Open [127.0.0.1:8765](http://127.0.0.1:8765/) if the browser doesn't open automatically. For subsequent launches, double-click **Parking Agent.command** in Finder.
+Open [127.0.0.1:8765](http://127.0.0.1:8765/) if the browser doesn't open automatically. For subsequent launches, double-click **Parking Scheduler.command** in Finder.
 
 To try a dry run, create a task a few minutes ahead in Eastern time. After it becomes due, run `python main.py scheduler run` in another activated terminal. Open **History** and select the task. For unattended simulations, [install the optional launch agent](docs/guide.md#install-the-launch-agent).
 

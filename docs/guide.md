@@ -1,4 +1,6 @@
-# Parking Agent user guide
+# Parking Scheduler user guide
+
+**Automated Parking Scheduling and Payment Agent**
 
 [Overview](../README.md) · [Architecture](architecture.md) · [Validation](validation.md)
 
@@ -18,7 +20,7 @@ In a new terminal, run `source .venv/bin/activate` again. The browser executor a
 
 ## Local dashboard
 
-After setup, double-click **Parking Agent.command** in Finder or run `.venv/bin/python main.py dashboard` in the project directory. The default browser opens [Parking Agent](http://127.0.0.1:8765/). Keep the launcher window open while using the dashboard. Control-C stops the web server without removing tasks or changing the launch agent.
+After setup, double-click **Parking Scheduler.command** in Finder or run `.venv/bin/python main.py dashboard` in the project directory. The default browser opens [Parking Scheduler](http://127.0.0.1:8765/). Keep the launcher window open while using the dashboard. Control-C stops the web server without removing tasks or changing the launch agent.
 
 1. Enter the parking zone and vehicle label. Suggestions come from previous tasks on this Mac and can include test vehicles.
 2. Choose a future date and start time in Eastern time. Select a preset duration or enter a custom number of minutes.
@@ -106,7 +108,7 @@ To stop background checks, run `python main.py scheduler uninstall`. This keeps 
 
 ### Task result alerts on this Mac
 
-By default, `scheduler run` shows a Parking Agent dialog in English for each newly saved result in `data/tasks.sqlite`, including runs started by launchd. It displays the zone and scheduled local time. Vehicle labels, account details and raw error text stay out of the dialog. Click **OK** or wait 15 seconds to dismiss it.
+By default, `scheduler run` shows a Parking Scheduler dialog in English for each newly saved result in `data/tasks.sqlite`, including runs started by launchd. It displays the zone and scheduled local time. Vehicle labels, account details and raw error text stay out of the dialog. Click **OK** or wait 15 seconds to dismiss it.
 
 The dialog distinguishes a dry run, preparation without payment, a current no-payment notice, and failures such as expired tasks or a required sign-in. None of these results confirms a parking purchase. The scheduler completes the batch and releases its lock before showing dialogs. Empty passes are silent. Delivery is best effort. A notification failure never triggers another parking attempt. Check `task show` if you missed a result.
 
@@ -185,6 +187,8 @@ The clock override changes the local scheduler only. Passport uses the actual ti
 For interactive preparation outside the scheduler, `python parking.py --vehicle "Blue Sedan" --zone 4102 --minutes 60 --max-charge 8.00` may sign in with the Keychain. It runs immediately and does not use the task database or its overlap checks. Legacy `--date` and `--payment-time` arguments do not schedule execution.
 
 ## Local files and privacy
+
+The original Keychain service and launchd label are retained so existing credentials and installed schedules continue to work after the rename.
 
 | Location | Contents |
 | --- | --- |

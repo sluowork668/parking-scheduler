@@ -2,7 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <title>Parking Agent</title>
+    <title>Parking Scheduler</title>
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <link rel="icon" href="street.svg" />
     <link rel="stylesheet" href="app.css" />
@@ -11,13 +11,20 @@
   <body>
     <header>
       <div class="wrap">
-        <div class="brand"><span class="logo">P</span>Parking Agent</div>
+        <div class="brand">
+          <span class="logo" aria-hidden="true">P</span>
+          <div>
+            Parking Scheduler<span class="tagline"
+              >Automated Parking Scheduling and Payment Agent</span
+            >
+          </div>
+        </div>
         <div class="local"><i></i><span id="connection">Connecting…</span></div>
       </div>
     </header>
     <main class="wrap">
       <div class="heading">
-        <h1>Parking schedule</h1>
+        <h1>Dashboard</h1>
         <span id="today"></span>
       </div>
       <section class="stats" aria-label="Task statistics">

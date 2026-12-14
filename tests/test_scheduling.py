@@ -54,7 +54,7 @@ def _create_command(database: Path, *extra: str) -> list[str]:
 
 def test_startup_message_does_not_schedule(capsys) -> None:
     assert main.main([]) == 0
-    assert capsys.readouterr().out.strip() == "Parking Agent initialized successfully!"
+    assert capsys.readouterr().out.strip() == "Parking Scheduler initialized successfully!"
 
 
 def test_scheduling_modules_do_not_import_browser_code() -> None:

@@ -8,13 +8,13 @@ from scheduling.model import SUCCEEDED, ScheduledTask
 _DIALOG = """
 on run argv
     activate
-    display dialog ((item 1 of argv) & return & (item 2 of argv)) with title "Parking Agent" buttons {"OK"} default button 1 giving up after 15
+    display dialog ((item 1 of argv) & return & (item 2 of argv)) with title "Parking Scheduler" buttons {"OK"} default button 1 giving up after 15
 end run
 """
 
 _BANNER = """
 on run argv
-    display notification (item 2 of argv) with title "Parking Agent" subtitle (item 1 of argv)
+    display notification (item 2 of argv) with title "Parking Scheduler" subtitle (item 1 of argv)
 end run
 """
 

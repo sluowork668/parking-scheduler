@@ -1,4 +1,4 @@
-# Validation notes · v0.2.0
+# Parking Scheduler validation notes · v0.2.0
 
 [Overview](../README.md) · [User guide](guide.md) · [Architecture](architecture.md)
 

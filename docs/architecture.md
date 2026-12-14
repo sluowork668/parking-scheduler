@@ -1,4 +1,4 @@
-# Architecture and execution flow
+# Parking Scheduler architecture and execution flow
 
 [Overview](../README.md) · [User guide](guide.md) · [Validation](validation.md)
 

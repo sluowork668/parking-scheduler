@@ -33,6 +33,9 @@ def test_dashboard(dashboard):
         expect(tab.locator("#tasks")).to_contain_text("No tasks")
         expect(tab.locator("#totalCount")).to_have_text("0")
         expect(tab.locator("#successRate")).to_have_text("—")
+        expect(tab).to_have_title("Parking Scheduler")
+        expect(tab.locator(".brand")).to_contain_text("Parking Scheduler")
+        expect(tab.locator(".tagline")).to_have_text("Automated Parking Scheduling and Payment Agent")
         assert tab.request.post(url + "/api/tasks", headers={"Origin":"https://example.invalid"}, data={}).status == 403
         assert tab.request.get(url + "/.env").status == 404
         tab.fill("#vehicle", "Blue Car")
