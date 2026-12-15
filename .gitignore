@@ -54,3 +54,4 @@ screenshots/
 # Only these synthetic portfolio captures are tracked.
 !docs/images/dashboard.png
 !docs/images/activity.png
+!docs/images/analytics.png

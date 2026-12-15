@@ -1,4 +1,4 @@
-"""Local scheduling UI. No Passport, credential or money movement endpoints."""
+"""Local scheduling UI. Report sync never opens checkout."""
 
 from dataclasses import replace
 import json
@@ -14,14 +14,17 @@ from urllib.request import urlopen
 from urllib.parse import unquote
 from zoneinfo import ZoneInfo
 
+from dashboard import passport_sync
 from dashboard.power import PowerManager
 from scheduling.activity import timeline
+from scheduling.analytics import import_history
 from scheduling.model import DEFAULT_TIMEZONE, SchedulingError, plan_task
 from scheduling.payment_history import PaymentHistory, history_path
 from scheduling.store import DEFAULT_DATABASE, TaskNotFound, TaskStore
 
 ASSETS = Path(__file__).parent
-TYPES = {"index.html": "text/html", "app.css": "text/css", "app.js": "text/javascript",
+TYPES = {"analytics.html": "text/html", "analytics.css": "text/css", "analytics.js": "text/javascript",
+         "index.html": "text/html", "app.css": "text/css", "app.js": "text/javascript",
          "street.svg": "image/svg+xml"}
 HOST = "127.0.0.1"
 PORT = 8765
@@ -92,6 +95,14 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/power":
             self.server.power.tick()
             return self.reply(200, self.server.power.snapshot())
+        if self.path == "/api/analytics":
+            try:
+                data = self.server.history.read(analytics=True)
+                return self.reply(200, dict(today=datetime.now(ZoneInfo(DEFAULT_TIMEZONE)).date().isoformat(),
+                                            lastSync=passport_sync.last_sync(self.server.history.path),
+                                            receipts=[r for r in data["payments"] if r["outcome"] == "paid"]))
+            except (sqlite3.Error, OSError, ValueError):
+                return self.reply(503, {"error": "Analytics unavailable."})
         if self.path == "/api/payment-history":
             try:
                 return self.reply(200, self.server.history.read())
@@ -128,11 +139,17 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(403, {"error": "Open the dashboard on this Mac."})
         try:
             length = int(self.headers.get("Content-Length", "0"))
-            if not 0 < length <= 4096:
+            importing = self.path in ("/api/history/preview", "/api/history/import")
+            if not 0 < length <= (4 * 1024 * 1024 if importing else 4096):
                 raise ValueError
             data = json.loads(self.rfile.read(length))
             if not isinstance(data, dict) or not all(isinstance(v, str) for v in data.values()):
                 raise ValueError
+            if self.path == "/api/history/sync" and self.server.enable_payments:
+                return self.reply(200, passport_sync.sync(self.server))
+            if importing:
+                return self.reply(200, import_history(self.server.history.path, data["csv"],
+                                                     commit=self.path == "/api/history/import"))
             if self.path == "/api/power":
                 self.server.power.set_manual(data["mode"], data.get("minutes", ""), data.get("target"))
                 self.server.power.tick(force=True)

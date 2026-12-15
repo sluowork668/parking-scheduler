@@ -10,7 +10,9 @@ Use Dry Run to rehearse a schedule without paying. Recurring tasks support simul
 
 ![Parking Scheduler dashboard with system status, task statistics and spending using demo data](docs/images/dashboard.png)
 
-*Demo data generated in a temporary database. The dashboard never needs a Passport login.*
+*Demo data generated in a temporary database. Viewing saved data works offline. Sync Passport and live checkout require sign-in.
+
+![Parking Analytics with synthetic spending and fee breakdowns](docs/images/analytics.png)*
 
 ## Quick start
 
@@ -35,7 +37,8 @@ To try a dry run, choose **Payment Mode → Dry Run** and create a task a few mi
 | One-time Auto Pay | Native macOS authorization at creation, a required fee cap and receipt matching after submission |
 | Calendar scheduling | One-time, daily, weekday, weekly and custom schedules with a preview of the next dates |
 | Recurring tasks | **Skip once** advances one date. **Stop series** preserves previous results. |
-| [Payment History](docs/guide.md#payment-history) | Separate views for local receipts and offline simulations, with itemized fees and a confirmed spending total |
+| [Payment History](docs/guide.md#payment-history) | Local and imported receipts, itemized fees and a separate simulation view |
+| [Parking Analytics](docs/guide.md#parking-analytics) | Spending trends, fee breakdown, zone details, one-click Passport history sync and CSV import and export |
 | [Keep Mac Awake](docs/guide.md#keep-mac-awake) | Manual timers, task-based idle sleep prevention, battery status and low battery alerts on macOS |
 | Dashboard statistics | Counts saved, completed and pending tasks. Shows the Auto Pay success rate and confirmed spending for this month and all time. |
 | Activity Log | Shows timestamps, execution steps and stop reasons for each occurrence |
@@ -100,7 +103,7 @@ python -m pytest -q
 python -m tools.payment_demo
 ```
 
-**286 tests passed** locally on macOS with Python 3.13. The offline suite uses temporary databases, browser fixtures, local HTTP and simulated credentials. It covers DST transitions, concurrent claims, crash recovery, payment boundaries, notifications and dashboard interactions.
+**300 tests passed** locally on macOS with Python 3.13. The offline suite uses temporary databases, browser fixtures, local HTTP and simulated credentials. It covers DST transitions, concurrent claims, crash recovery, payment boundaries, notifications and dashboard interactions.
 
 [Validation notes](docs/validation.md) distinguish automated coverage from live checks. [The user guide](docs/guide.md) covers setup, the CLI, scheduler troubleshooting, Keychain access and safe browser tests.
 
@@ -110,6 +113,6 @@ python -m tools.payment_demo
 2. Investigate why a saved session can be rejected after a browser restart.
 3. Verify service startup after a fresh macOS login and confirm Keychain access in that session.
 
-Future priorities include **parking expense analysis** and **mobile remote control**. See the [product and engineering roadmap](docs/roadmap.md) for proposed features and technology options.
+Future priorities include refund tracking and **mobile remote control**. See the [product and engineering roadmap](docs/roadmap.md) for proposed features and technology options.
 
 Existing dry runs never authorize charges. This independent project is not affiliated with Passport.

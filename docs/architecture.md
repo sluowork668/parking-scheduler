@@ -58,7 +58,7 @@ flowchart TD
 
 **Dashboard lifecycle.** The [dashboard LaunchAgent](../dashboard/service.py) starts the loopback server in the current macOS login session. The server owns the Auto Pay worker and Keep Awake process. An unexpected worker exit stops the background server so launchd can restart it. The dry run agent remains independent. The desktop web shortcut opens the local URL without starting a second worker.
 
-**Local data boundaries.** The HTTP server binds to loopback and serves an allowlist of files. Mutations require the local origin and JSON. The server exposes read-only payment history. It has no payment submission or credential endpoints. Other users or processes with access to this Mac may be able to read local task data. The dashboard is designed for one trusted desktop.
+**Local data boundaries.** The HTTP server binds to loopback and serves an allowlist of files. Mutations require the local origin and JSON. The server exposes payment history and supports validated reporting imports. It has no payment submission or credential endpoints. Other users or processes with access to this Mac may be able to read local task data. The dashboard is designed for one trusted desktop.
 
 ## Offline payment simulation
 
@@ -83,6 +83,21 @@ The worker selects the requested duration through Choose Stay and requires one s
 The interactive [single-payment command](../tools/pay_once.py) is separate from scheduler execution. A fresh confirmation on the configured HTTPS origin is bound to the original dialog, selected vehicle, zone, duration, fee breakdown and current minute. The browser checks for changes immediately before dispatching a single Yes click. No direct payment submission endpoint is exposed over HTTP.
 
 Before dispatch, a SQLite write transaction stores an unresolved attempt. A crash, lost reply or uncertain outcome never initiates a retry. A definitive pre-dispatch mismatch is recorded as blocked. The [local reconciliation command](../tools/reconcile_payment.py) records an operator-verified receipt and resolves the attempt in one transaction. It never calls Passport. The local ledger allows only one unresolved payment at a time.
+
+## History sync
+
+```mermaid
+flowchart LR
+    Analytics -->|Local POST| Reader[Read Parker History]
+    Reader -->|Selected columns| Validation[Validate all pages and fees]
+    CSV --> Validation
+    Validation -->|Atomic merge| Imported[(Imported receipts)]
+    Imported --> Unique[Unique transactions]
+    Local[(Verified receipts)] --> Unique
+    Unique --> Analytics
+```
+
+[Sync Passport](../dashboard/passport_sync.py) does not enter checkout. Only one sync runs at a time. A successful sync retains hashed transaction identifiers for coverage checks. Local receipts take precedence over matching imports. The sync timestamp, coverage and imported records commit together.
 
 ## Payment history
 

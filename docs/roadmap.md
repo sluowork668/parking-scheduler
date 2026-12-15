@@ -8,11 +8,7 @@ These are proposals for future releases. The dashboard defaults to Auto Pay when
 
 ### 1. Parking expense analysis
 
-Answer two questions first. How much did I spend this month? Which parking zones accounted for it?
-
-- Show monthly net spending and a breakdown by zone name and number. Let users drill down to individual transactions.
-- Start with confirmed receipts or imported payment history. Record currency, date, fees, refunds and a transaction identifier to prevent double counting.
-- Exclude simulations, quotes, maximum charge limits and failed attempts. Show which dates the available records cover.
+Phase 1 includes [local analytics](guide.md#parking-analytics), date filters, zone details, fee breakdowns and CSV import and export. Phase 2 is deferred. Revisit monthly budgets, 80% and 100% alerts, personalized spending insights, annual reports, vehicle breakdowns, refunds, discounts and net spending. Keep original receipts separate from adjustments.
 
 ### 2. Mobile remote control
 
@@ -20,6 +16,10 @@ Answer two questions first. How much did I spend this month? Which parking zones
 - Add authenticated actions to create, cancel or skip tasks. Confirm that the scheduler received a change before showing it as applied.
 - Keep the desktop API private. Evaluate a secure remote connection or a separate authenticated service. A phone interface alone cannot run tasks while the Mac is off.
 - If execution must continue independently of the Mac, evaluate an always-on host or a managed scheduler and worker. Plan credential storage and duplicate prevention before moving execution.
+
+### 3. Everyday use
+
+Prioritize active parking with remaining time. Follow up with task editing, expiry reminders, a calendar and suggestions based on past visits.
 
 ## Other ideas
 

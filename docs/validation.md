@@ -4,7 +4,7 @@
 
 ## Automated checks
 
-The local suite passed **286 tests** on macOS with Python 3.13.1, Playwright 1.64.1 and pytest 9.1.1. Run it from the repository root in an activated virtual environment. The test suite needs a Git working tree for its ignore rules and local Chromium for browser tests.
+The local suite passed **300 tests** on macOS with Python 3.13.1, Playwright 1.64.1 and pytest 9.1.1. Run it from the repository root in an activated virtual environment. The test suite needs a Git working tree for its ignore rules and local Chromium for browser tests.
 
 ```bash
 python -m playwright install chromium
@@ -13,6 +13,7 @@ python -m pytest -q
 
 | Area | Coverage |
 | --- | --- |
+| [Analytics](../tests/test_analytics.py) | Import validation, deduplication, zone filters, date ranges and CSV round trips |
 | [Scheduling](../tests/test_scheduling.py) and [recurrence](../tests/test_recurring.py) | Time zone changes, invalid inputs, skip and stop behavior, restart and rollover |
 | [Scheduler](../tests/test_scheduler.py) | Lock contention, missed runs, SQLite migration, notifications and interruption recovery |
 | [Dashboard](../tests/test_dashboard.py) | Creating and canceling tasks, filter behavior, statistics, live timeline updates, duplicate checks and legacy history |

@@ -225,8 +225,8 @@ function renderPayments() {
   $('paymentHint').textContent = simulated
     ? 'Offline simulations only. No money was charged.'
     : records.some((item) => item.outcome === 'unknown')
-      ? 'Payment status unknown. Check Passport before another attempt. Only confirmed receipts count toward total paid.'
-      : 'Only confirmed receipts count toward total paid.';
+      ? 'Payment status unknown. Check Passport before another attempt. Totals include local receipts and imported history.'
+      : 'Totals include local receipts and imported history.';
   if (!records.length) {
     list.replaceChildren(
       element('p', simulated ? 'No saved simulations yet.' : 'No confirmed payments yet.', 'empty'),
@@ -256,6 +256,7 @@ function renderPayments() {
       ['Convenience fee', item.convenience == null ? '—' : dollars(item.convenience)],
       [item.outcome === 'paid' ? 'Total paid' : 'Quoted total', dollars(item.cents)],
     ];
+    if (item.imported) fields.push(['Source', 'Imported history']);
     if (simulated || item.maxCharge != null)
       fields.push(['Maximum charge', item.maxCharge == null ? 'Not set' : dollars(item.maxCharge)]);
     for (const [key, value] of fields) {

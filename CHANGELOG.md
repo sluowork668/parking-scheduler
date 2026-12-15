@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.4.0 — Parking Analytics & History Import
+
+Released December 15, 2026
+
+- Added one-click, read-only Passport history sync with Keychain fallback, pagination checks and a last successful sync timestamp.
+
+- Added Parking Analytics with date filters, daily, weekly and monthly trends, a fee breakdown and searchable transactions by zone.
+- Added local CSV preview, duplicate detection and export. Imported payments contribute to spending totals without changing checkout state.
+
 ## v0.3.0 — Automated Parking & Payment
 
 Released December 14, 2026

@@ -25,7 +25,7 @@ def seed(store):
     examples = [
         ("4102", "City Hatchback", 60, "2030-06-08 09:00", ""),
         ("7210", "Blue Sedan", 90, "2030-06-10 14:00", ""),
-        ("4102", "City Hatchback", 60, "2030-06-11 13:00", ""),
+        ("5360", "City Hatchback", 60, "2030-06-11 13:00", ""),
         ("7210", "Blue Sedan", 120, "2030-06-12 08:00", ""),
         ("4102", "City Hatchback", 60, "2030-06-13 09:00", "01234"),
         ("7210", "Blue Sedan", 120, "2030-06-15 08:00", "5"),
@@ -70,6 +70,10 @@ def capture(server):
         page.locator(".row").first.click()
         page.wait_for_selector("#timeline .success")
         page.locator("#detail").screenshot(path=OUTPUT / "activity.png")
+        page.goto("http://" + server.address + "/analytics.html")
+        page.wait_for_selector("#transactions tr")
+        page.select_option("#range", "7")
+        page.screenshot(path=OUTPUT / "analytics.png", full_page=True)
         browser.close()
 
 

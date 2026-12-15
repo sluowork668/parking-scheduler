@@ -45,11 +45,21 @@ Recurring tasks and the installed launch agent remain dry runs. Changing the for
 
 ### Payment History
 
-On desktop, **Payment History** sits to the right of **Tasks**. Narrower windows place it below the task list. **Payments** shows local checkout attempts and confirmed receipts. **Total paid** sums those receipts in USD. It does not include quotes, charge limits, task dry runs or simulated outcomes. The dashboard does not import past Passport statements. A zero balance here only describes this local history.
+On desktop, **Payment History** sits to the right of **Tasks**. Narrower windows place it below the task list. **Payments** shows local checkout attempts, confirmed receipts and imported history. **Total paid** sums unique paid sessions in USD. Quotes, charge limits, task dry runs and simulated outcomes are excluded.
 
 Choose **Simulations** to inspect offline attempts. Expand a row for duration, parking fee, convenience fee, quoted total and limit. The timestamp is when the simulation was recorded. An unknown outcome blocks automatic retry in its attempt log. History refreshes with the dashboard. If the history database is unavailable, the amount shows a dash and task scheduling remains available.
 
 To keep a set of fictional examples on this Mac, run `python -m tools.payment_demo --save-history`. Each run adds eight simulations. The over-limit case never reaches a reservation and a blocked replay does not create another record. Running without the flag still uses disposable files.
+
+### Parking Analytics
+
+Open **Analytics** from the dashboard. Select a date range to see spending, session count, hours, average cost per session and hourly cost. **This Month** always covers the current calendar month. Dates use Eastern time. The trend includes zero-spend periods and partial periods at the edges of the range. Hover over the chart or use the arrow keys to compare consecutive periods. Percent changes require a nonzero prior amount.
+
+Select a zone or search by location to narrow the transaction list. **Export CSV** includes every matching row across pages. The export uses hashed transaction numbers for duplicate detection. Treat exported locations and dates as private.
+
+Use **Import CSV** to preview a UTF-8 file of paid USD sessions. Download the template for column names. Supply a numeric transaction ID or an exported token, an ISO start timestamp with offset, a numeric zone, optional location name, minutes and decimal dollar amounts for parking, convenience fees and total. The importer also accepts Parker History columns including Tran Number, Date, Entry Time and Duration. Review the preview before saving. Only import paid sessions without refunds or discounts. The total must equal the sum of both fees. Conflicting charges for an existing transaction block the entire import.
+
+New local receipts appear on refresh. Choose **Sync Passport** on the Mac to refresh external history. Close any project Chromium window first. The app opens the saved browser profile, tries the existing session and may sign in using Keychain. It reads Parker History from the earliest offered year through today, then closes the browser. Keep the same Passport account for each local database. Only a complete, supported report updates the sync time. Newly missing transactions, unrecognized layouts and unsupported discounts stop the import. Sync waits for you to retry if a task is running or due within five minutes, or a payment is unresolved. No automatic background polling occurs. Imports cannot authorize a purchase, reconcile an uncertain payment or clear a retry block.
 
 ### Payment Safety
 
@@ -81,7 +91,7 @@ The six metrics use all local records regardless of the selected list filter. Th
 - **Total Tasks** includes canceled tasks.
 - **Completed** counts successful executions across all modes. This does not confirm a parking purchase.
 - **Auto Pay Success Rate** divides confirmed paid tasks by finished Auto Pay tasks, excluding no-fee results. Failures and unresolved results count in the denominator. Canceled, pending, running, supervised and simulated tasks are excluded. Hover for counts. A dash means there are no qualifying tasks.
-- **Total Spent** sums confirmed local receipts, including supervised purchases. **This Month** uses the same receipts for the current calendar month in New York. Neither includes simulations or unverified payments.
+- **Total Spent** sums confirmed local receipts and imported paid sessions, counting each transaction once. **This Month** uses the same receipts for the current calendar month in New York. Neither includes simulations or unresolved attempts.
 - **Upcoming** counts pending tasks. A task in progress remains visible in the Upcoming list until it finishes, but no longer counts as pending.
 
 ### Recurring dry runs

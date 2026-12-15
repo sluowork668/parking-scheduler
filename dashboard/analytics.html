@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Analytics · Parking Scheduler</title>
+  <link rel="icon" href="street.svg">
+  <link rel="stylesheet" href="app.css">
+  <link rel="stylesheet" href="analytics.css">
+  <script defer src="analytics.js"></script>
+</head>
+<body>
+<header><div class="wrap">
+  <div class="brand"><span class="logo" aria-hidden="true">P</span><div>Parking Scheduler<span class="tagline">Automated Parking Scheduling and Payment Agent</span></div></div>
+  <div class="sections" aria-label="Pages"><a href="/">Dashboard</a><a href="/analytics.html" aria-current="page">Analytics</a></div>
+  <div class="local"><i></i><span id="connection">Local analytics</span></div>
+</div></header>
+<main class="wrap">
+  <div class="heading">
+    <div><h1>Parking Analytics</h1><p id="coverage">Loading receipts…</p></div>
+    <div class="tools">
+      <select id="range" aria-label="Date range">
+        <option value="all">All Time</option><option value="7">Last 7 Days</option><option value="30">Last 30 Days</option>
+        <option value="90">Last 90 Days</option><option value="month">This Month</option><option value="year">This Year</option>
+        <option value="custom">Custom Date Range</option>
+      </select>
+      <button id="sync" class="secondary" disabled>↻ Sync Passport</button>
+      <button id="importOpen" class="secondary">Import CSV</button>
+      <button id="export" class="primary" disabled>Export CSV</button>
+    </div>
+  </div>
+  <p id="syncState" role="status"></p>
+  <div id="customDates" hidden><label>From<input id="from" type="date"></label><label>To<input id="to" type="date"></label></div>
+  <p role="alert" id="problem" hidden></p>
+  <div class="stats" id="stats"></div>
+  <div class="charts">
+    <section class="card trend">
+      <div class="line"><h2>Spending Trends</h2><select aria-label="Group by" id="group"><option value="month">Monthly</option><option value="week">Weekly</option><option value="day">Daily</option></select></div>
+      <div id="trendInfo"></div><div id="plot"></div>
+    </section>
+    <section class="card"><h2>Fee Breakdown</h2>
+      <div id="ring"><div><strong id="ringTotal"></strong><span>Total spent</span></div></div>
+      <div id="fees"></div>
+    </section>
+    <section class="card zones">
+      <div class="line"><h2>Spending by Zone</h2><button id="allZones" class="link">Show all</button></div>
+      <p>Select a zone to filter the transaction list.</p><div id="zones"></div>
+    </section>
+    <section class="card history">
+      <div class="line"><h2>Transaction History</h2><input type="search" id="search" placeholder="Search zone or location" aria-label="Search zone or location"></div>
+      <p id="count"></p>
+      <div class="scroll"><table>
+        <thead><tr><th><button id="sortDate">Date ↓</button></th><th>Zone</th><th>Duration</th><th>Parking</th><th>Fees</th><th><button id="sortTotal">Total ↕</button></th></tr></thead>
+        <tbody id="transactions"></tbody>
+      </table></div>
+      <div class="line pager"><button id="prev">Previous</button><span id="pages"></span><button id="next">Next</button></div>
+    </section>
+  </div>
+  <p class="foot">All amounts in USD · Eastern time · Local receipts and imported history only</p>
+</main>
+<dialog id="importDialog">
+  <div class="line"><h2>Import parking history</h2><button id="close" aria-label="Close">×</button></div>
+  <p>Choose a UTF-8 CSV with paid sessions. Use a Parker History report or the template below. Dates without a time zone use Eastern time.</p>
+  <button class="link" id="template">Download CSV template</button>
+  <input type="file" accept=".csv,text/csv" id="file" aria-label="History CSV">
+  <p id="previewImport" role="status"></p>
+  <p>Duplicate transactions are skipped. Imports stay on this Mac and never start parking or change payment authorizations.</p>
+  <button class="primary" id="confirmImport" disabled>Import records</button>
+</dialog>
+</body></html>

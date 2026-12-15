@@ -1024,3 +1024,14 @@ dd {
   .power-strip { gap: 10px; }
   #powerDialog { padding: 18px; }
 }
+
+.sections { display: flex; gap: 4px; padding: 4px; border-radius: 12px; background: #f1f5fb; }
+.sections a { text-decoration: none; font-size: 14px; padding: 8px 16px; color: #475d79; border-radius: 9px; font-weight: 550; }
+.sections a[aria-current] { background: white; color: var(--blue); box-shadow: 0 1px 4px #17355a19; }
+.sections a:hover { color: var(--blue); }
+@media (max-width: 960px) {
+  header .wrap { flex-wrap: wrap; height: auto; padding: 12px 0; gap: 12px 0; }
+  .sections { order: 3; width: 100%; }
+  .sections a { flex: 1; text-align: center; }
+  .brand { max-width: calc(100% - 36px); }
+}

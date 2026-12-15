@@ -188,19 +188,15 @@ class PaymentHistory:
             db.execute("INSERT INTO confirmed_receipts VALUES (?, ?, ?, ?, ?, ?, ?, ?)", row)
             return True
 
-    def read(self):
+    def read(self, *, analytics=False):
+        from scheduling.analytics import paid_rows
         payments, simulations = [], []
         if self.path.exists():
             with closing(sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
                 db.row_factory = sqlite3.Row
                 db.execute("BEGIN")
                 tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-                if "confirmed_receipts" in tables:
-                    payments = [dict(row) for row in db.execute("""
-                        SELECT zone, recorded_at AS recordedAt, minutes, parking, convenience,
-                               cents, 'paid' AS outcome
-                        FROM confirmed_receipts ORDER BY recorded_at DESC, rowid DESC
-                    """)]
+                payments = paid_rows(db, tables, analytics)
                 if "live_attempts" in tables:
                     payments.extend(dict(row) for row in db.execute("""
                         SELECT zone, recorded_at AS recordedAt, minutes, parking, convenience,
