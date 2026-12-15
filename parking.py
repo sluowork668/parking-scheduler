@@ -15,6 +15,7 @@ from playwright.sync_api import Error
 
 import passport
 from scheduling.activity import Step, record
+from scheduling.vehicle import matches_vehicle
 from scheduling.model import ValidationError, parse_charge_cents
 
 EXAMPLE_ZONE_NUMBER = "6840"
@@ -24,12 +25,19 @@ PAYMENT_PAGE_IDS = {
     "paymentMethod",
     "creditCard",
     "updateCard",
+    "creditCards",
     "citationPayment",
     "zoneCashPurchase",
     "walletPaymentMethod",
 }
 PAYMENT_LABELS = ("start parking", "pay for parking", "pay now", "purchase")
 PLATE_REMINDER_TITLE = "General Message"
+REGISTRATION_REMINDER = (
+    "Please make sure that your license plate is entered correctly, as it reads on your "
+    "vehicle registration. If the information is not entered correctly, it may result in "
+    "a ticket being issued. Be sure to include the correct state, any stacked characters, "
+    "and the following special characters if they are present: hyphen (-), plus sign (+), or slash (/)."
+)
 
 
 class ParkingTask:
@@ -50,6 +58,8 @@ class ParkingTask:
         self.parking_date = parking_date
         self.payment_time = payment_time
         self.max_charge_cents = max_charge_cents
+        self.selected_label = None
+        self.inspect_confirmation = False
 
 
 def prepare_parking_session(page, task: ParkingTask) -> bool:
@@ -61,17 +71,31 @@ class PreparationOutcome(Enum):
     STOPPED = "STOPPED"
     DURATION_SCREEN = "DURATION_SCREEN"
     PAYMENT_NOT_REQUIRED = "PAYMENT_NOT_REQUIRED"
+    PARKING_NOT_ALLOWED = "PARKING_NOT_ALLOWED"
+    DAILY_LIMIT_REACHED = "DAILY_LIMIT_REACHED"
+
+    @property
+    def restriction(self):
+        return {
+            PreparationOutcome.PARKING_NOT_ALLOWED: Step.PARKING_NOT_ALLOWED,
+            PreparationOutcome.DAILY_LIMIT_REACHED: Step.DAILY_LIMIT_REACHED,
+        }.get(self)
 
 
 NO_PAYMENT_MESSAGE = "Passport says no payment is required right now. No parking session was started."
 
 
 def prepare_with_result(page, task: ParkingTask) -> PreparationOutcome:
+    task.selected_label = None
     print(f"Preparing zone {task.zone_number} for {task.duration_minutes} minutes.")
     if task.parking_date or task.payment_time:
         print("Date and payment time are saved for a later step and were not used.")
     try:
-        return _prepare(page, task)
+        outcome = _prepare(page, task)
+        if outcome.restriction:
+            record(outcome.restriction)
+            print(outcome.restriction.value + ". No payment submitted.")
+        return outcome
     except Error:
         print("Parking preparation stopped because the page changed unexpectedly.")
         return PreparationOutcome.STOPPED
@@ -108,6 +132,10 @@ def _prepare(page, task: ParkingTask) -> PreparationOutcome:
                 _wait_for_next(page, previous_id)
             continue
         # Only accept a response to this task's zone submission.
+        if submitted_zone:
+            restriction = _parking_restriction(page)
+            if restriction:
+                return restriction
         if submitted_zone and _payment_not_required(page):
             print(NO_PAYMENT_MESSAGE)
             return PreparationOutcome.PAYMENT_NOT_REQUIRED
@@ -123,6 +151,8 @@ def _prepare(page, task: ParkingTask) -> PreparationOutcome:
                     return PreparationOutcome.PAYMENT_NOT_REQUIRED
                 if followup in ("reminder", "moved"):
                     continue
+                if followup == "restriction":
+                    return _parking_restriction(page) or PreparationOutcome.STOPPED
                 if followup == "other-popup":
                     print(f"A message is open. {_describe_open_message(page)}")
                     print("Manual intervention is required.")
@@ -163,7 +193,7 @@ def _prepare(page, task: ParkingTask) -> PreparationOutcome:
             restriction = _element_text(page, "#vehicleManagement.ui-page-active .zoneInfoLabel")
             if restriction:
                 print(f"Restriction: {restriction}")
-            if not _select_vehicle(page, task.vehicle):
+            if not _select_vehicle(page, task.vehicle, task):
                 return PreparationOutcome.STOPPED
             record(Step.VEHICLE)
             selected_vehicle = True
@@ -247,21 +277,26 @@ def _click_select_zone(page) -> bool:
     return _click(button, "Selected the verified zone.")
 
 
-def _select_vehicle(page, vehicle: str) -> bool:
+def _select_vehicle(page, vehicle: str, task: ParkingTask | None = None) -> bool:
     buttons = page.locator("#vehicleManagement.ui-page-active .selectVehicle")
     matches = []
     try:
         for index in range(buttons.count()):
             description = buttons.nth(index).locator(".vehicleDescription").inner_text()
-            if _same_text(description, vehicle):
-                matches.append(index)
+            if matches_vehicle(description, vehicle):
+                matches.append((index, description))
     except Error:
         print("The vehicle list could not be read.")
         return False
     if len(matches) != 1:
         print("No saved vehicle exactly matches the configured vehicle.")
         return False
-    return _click(buttons.nth(matches[0]), "Selected the matching vehicle.")
+    index, description = matches[0]
+    if not _click(buttons.nth(index), "Selected the matching vehicle."):
+        return False
+    if task is not None:
+        task.selected_label = description
+    return True
 
 
 def _set_duration(page, duration_minutes: int) -> bool:
@@ -391,7 +426,7 @@ def _reminder_body_matches(body: str) -> bool:
     normalized = _clean_text(body).lower()
     has_plate = "license plate" in normalized or "licence plate" in normalized
     has_state = re.search(r"\bstate\b", normalized) is not None
-    has_verify = "verif" in normalized
+    has_verify = "verif" in normalized or normalized == REGISTRATION_REMINDER.lower()
     if not (has_plate and has_state and has_verify):
         return False
     if re.search(r"\b(pay|payment|purchase|card)\b", normalized):
@@ -644,6 +679,18 @@ def _acknowledge_plate_reminder(page) -> bool:
     return _click(continue_button, "Continued past the license-plate reminder.")
 
 
+def _parking_restriction(page):
+    """Classify a single refusal without retaining the message or clicking it."""
+    popup = _only_innermost(_visible_dialogs(page) or [])
+    details = _popup_details(popup) if popup is not None else None
+    if not details or details["title"].casefold() != "parking not allowed":
+        return None
+    if re.search(r"\byou(?: have|'ve|’ve) reached the max(?:imum)? parking duration for today\b",
+                 details["body"], re.I):
+        return PreparationOutcome.DAILY_LIMIT_REACHED
+    return PreparationOutcome.PARKING_NOT_ALLOWED
+
+
 def _payment_not_required(page) -> bool:
     if _page_id(page) != "zoneEntry" or _session_text(page):
         return False
@@ -664,6 +711,8 @@ def _wait_for_zone_followup(page) -> str:
         if popups is None:
             return "other-popup"
         if popups:
+            if _parking_restriction(page):
+                return "restriction"
             if _payment_not_required(page):
                 return "no-payment"
             saw_popup = True
@@ -742,7 +791,9 @@ def _click(locator, message: str) -> bool:
     if element_id.lower() in {"pickernext", "startparking", "paynow", "purchase"}:
         print("Stopped before payment. Next was not clicked.")
         return False
-    if words & {"pay", "payment", "purchase", "card"} or any(phrase in label for phrase in PAYMENT_LABELS):
+    if words & {"pay", "payment", "purchase", "card", "yes", "confirm"} or any(
+        phrase in label for phrase in PAYMENT_LABELS
+    ):
         print("Stopped before payment.")
         return False
     try:
@@ -861,6 +912,8 @@ def _task_from_arguments(argv: list[str]) -> ParkingTask | None:
         help="Requested duration in minutes.",
     )
     parser.add_argument("--max-charge", help="Maximum total in USD, including fees.")
+    parser.add_argument("--inspect-confirmation", action="store_true",
+                        help="Pause for one read-only check of a manually opened quote.")
     parser.add_argument("--date", default=None, help="Kept for a later step.")
     parser.add_argument("--payment-time", default=None, help="Kept for a later step.")
     args = parser.parse_args(argv)
@@ -878,7 +931,7 @@ def _task_from_arguments(argv: list[str]) -> ParkingTask | None:
     if not args.vehicle.strip():
         print("A vehicle label is required.")
         return None
-    return ParkingTask(
+    task = ParkingTask(
         zone_number=args.zone,
         vehicle=args.vehicle,
         duration_minutes=args.minutes,
@@ -886,6 +939,8 @@ def _task_from_arguments(argv: list[str]) -> ParkingTask | None:
         payment_time=args.payment_time,
         max_charge_cents=limit,
     )
+    task.inspect_confirmation = args.inspect_confirmation
+    return task
 
 
 def main() -> None:
@@ -901,6 +956,16 @@ def main() -> None:
 
         report = run_preparation(page, task, task.max_charge_cents)
         print(report.code, report.detail)
+        if (task.inspect_confirmation and task.selected_label and
+                _page_id(page) in {"lengthOfStay", "durationPickerPage"} and
+                report.code in {"PREPARED", "PAYMENT_BOUNDARY", "CHECKOUT_MISMATCH"}):
+            from payment_review import inspect_confirmation
+
+            try:
+                input("If Please Confirm is visible, do not click Yes. Press Enter for a read-only check. ")
+            except (EOFError, KeyboardInterrupt):
+                return
+            print(inspect_confirmation(page, task, task.selected_label).summary())
 
     passport.open_passport_site(attempt_login=True, on_ready=after_sign_in)
 

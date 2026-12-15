@@ -1,10 +1,11 @@
 """Render portfolio images using a temporary database and synthetic tasks only."""
 
+from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Thread
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from zoneinfo import ZoneInfo
 
 from playwright.sync_api import sync_playwright
@@ -13,13 +14,14 @@ from dashboard.server import Dashboard
 from scheduling.executor import DryRunExecutor
 from scheduling.model import plan_task
 from scheduling.runner import run_due
+from scheduling.payment_history import PaymentHistory, history_path
 
 OUTPUT = Path(__file__).resolve().parents[1] / "docs" / "images"
 DEMO_NOW = datetime(2030, 6, 12, 10, 30, tzinfo=ZoneInfo("America/New_York"))
 
 
 def seed(store):
-    """Create three simulations, one cancellation and three upcoming tasks."""
+    """Seed a disposable demo store with fictional receipts and scheduled tasks."""
     examples = [
         ("4102", "City Hatchback", 60, "2030-06-08 09:00", ""),
         ("7210", "Blue Sedan", 90, "2030-06-10 14:00", ""),
@@ -34,6 +36,16 @@ def seed(store):
             zone_number=zone, vehicle=vehicle, duration_minutes=minutes, when=when,
             repeat_days=days, max_charge="8.00", now=DEMO_NOW - timedelta(days=6),
         )
+        if index in (0, 2):
+            task = replace(task, payment_approval="demo-only")
+            store.add(task)
+            store.claim_next(task.scheduled_at, "auto_pay")
+            PaymentHistory(history_path(store.path)).add_confirmed(
+                task, reference=f"demo-{index}", paid_at=task.scheduled_at,
+                parking=200, convenience=55, total=255,
+            )
+            store.finish(task.id, status="succeeded", finished_at=task.scheduled_at, note="PAID: Demo receipt.")
+            continue
         store.add(task)
         if index == 1:
             store.cancel(task.id)
@@ -49,8 +61,9 @@ def capture(server):
         )
         page.goto("http://" + server.address)
         page.wait_for_selector(".row")
+        page.wait_for_selector("#powerOpen:enabled")
         page.fill("#vehicle", "Blue Sedan")
-        page.select_option("#repeat", "saturday")
+        page.fill("#maxCharge", "8.00")
         page.get_by_role("button", name="Upcoming").click()
         page.screenshot(path=OUTPUT / "dashboard.png", full_page=True)
         page.get_by_role("button", name="History").click()
@@ -62,8 +75,12 @@ def capture(server):
 
 def main():
     OUTPUT.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory() as directory, Dashboard(Path(directory) / "demo.sqlite", 0) as server:
+    with TemporaryDirectory() as directory, Dashboard(Path(directory) / "demo.sqlite", 0, enable_payments=True) as server:
         seed(server.store)
+        server.power.battery = dict(source="AC Power", percent=86)
+        server.power.next_battery = float("inf")
+        server.worker = Mock()
+        server.worker.is_alive.return_value = True
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:

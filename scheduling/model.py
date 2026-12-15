@@ -54,6 +54,8 @@ class ScheduledTask:
     # Monday is 0. Each series has at most one pending occurrence.
     repeat_days: str = ""
     series_id: str | None = None
+    payment_approval: str = ""
+    keep_awake: bool = False
 
     def local_time(self) -> datetime:
         """Return the scheduled wall-clock time in the task's timezone."""
@@ -129,7 +131,7 @@ def next_occurrence(task: ScheduledTask, now: datetime) -> ScheduledTask | None:
             continue
         return replace(task, id=str(uuid4()), scheduled_at=stamp, created_at=now, fold=0,
                        status=PENDING, started_at=None, finished_at=None,
-                       executor=None, execution_note=None)
+                       executor=None, execution_note=None, keep_awake=False)
     raise SchedulingError("No valid next occurrence was found.")
 
 

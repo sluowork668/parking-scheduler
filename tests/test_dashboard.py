@@ -55,14 +55,21 @@ def test_dashboard(dashboard):
         expect(tab.locator("#successRate")).to_have_text("—")
         tab.get_by_role("button", name="Upcoming").click()
         expect(tab.locator("#tasks")).to_contain_text("No tasks")
-        tab.get_by_text("History").click()
+        tab.get_by_text("History", exact=True).click()
         tab.click(".row")
         tab.click("#reuse")
         assert tab.input_value("#vehicle") == "Blue Car"
         assert dashboard.store.list_tasks()[0].status == "canceled"
-        for width in [1360, 850, 390, 320]:
+        for width in [1360, 1024, 850, 390, 320]:
             tab.set_viewport_size({"width":width, "height":800})
             assert tab.evaluate("document.documentElement.scrollWidth") <= width
+            setup, tasks, payments = [card.bounding_box() for card in tab.locator(".layout section").all()]
+            if width >= 1024:
+                assert setup["y"] == tasks["y"] == payments["y"]
+                assert setup["x"] < tasks["x"] < payments["x"]
+                assert payments["y"] < 800
+            else:
+                assert payments["y"] > tasks["y"]
         assert not errors
         browser.close()
 
@@ -102,7 +109,7 @@ def test_repeat_form(dashboard):
         browser.close()
 
 
-def test_statistics_use_all_tasks_and_only_finished_dry_runs_for_rate(dashboard):
+def test_statistics_use_all_tasks_and_exclude_simulations_from_rate(dashboard):
     from scheduling.model import plan_task
 
     store = dashboard.store
@@ -127,13 +134,13 @@ def test_statistics_use_all_tasks_and_only_finished_dry_runs_for_rate(dashboard)
         tab = browser.new_page()
         tab.goto("http://" + dashboard.address)
         stats = tab.locator(".metric strong")
-        expect(stats).to_have_text(["8", "3", "66.7%", "1"])
+        expect(stats).to_have_text(["8", "1", "3", "—", "$0.00", "$0.00"])
         tab.get_by_role("button", name="History").click()
-        expect(stats).to_have_text(["8", "3", "66.7%", "1"])
+        expect(stats).to_have_text(["8", "1", "3", "—", "$0.00", "$0.00"])
         running, = store.list_tasks("running")
         store.finish(running.id, status="succeeded", finished_at=running.started_at, note="Done")
         tab.click("#refresh")
-        expect(stats).to_have_text(["8", "4", "75%", "1"])
+        expect(stats).to_have_text(["8", "1", "4", "—", "$0.00", "$0.00"])
         browser.close()
 
 
@@ -236,3 +243,43 @@ def test_dashboard_command_routes_without_starting_server(monkeypatch):
     monkeypatch.setattr("dashboard.server.main", launch)
     assert main(["dashboard"]) == 0
     assert calls == ["dashboard"]
+
+
+def test_auto_pay_stats_and_status(dashboard):
+    from types import SimpleNamespace
+
+    dashboard.enable_payments = True
+    dashboard.worker = SimpleNamespace(is_alive=lambda: True)
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        tab = browser.new_page()
+        tab.set_default_timeout(4000)
+        results = [
+            ("succeeded", "PAID: Verified"), ("failed", "PAYMENT_BLOCKED: Stopped"),
+            ("succeeded", "PAYMENT_NOT_REQUIRED: No payment"), ("canceled", ""),
+        ]
+        tasks = [dict(id=str(i), status=status, note=note, autoPay=True, zone="4102",
+                      vehicle="Demo", minutes=15, scheduled="2030-03-01T12:00:00Z",
+                      timezone="America/New_York", maxCharge=200)
+                 for i, (status, note) in enumerate(results)]
+        state = dict(tasks=tasks, autoPayAvailable=True, schedulerOnline=True,
+                     checkedAt="2030-03-01T00:30:00-05:00", today="2030-03-01", hour=0)
+        payments = dict(paidCents=310, simulations=[], payments=[
+            dict(outcome="paid", recordedAt="2030-03-01T04:59:59Z", cents=205),
+            dict(outcome="paid", recordedAt="2030-03-01T05:00:00Z", cents=105),
+        ])
+        tab.route("**/api/tasks", lambda route: route.fulfill(json=state))
+        tab.route("**/api/payment-history", lambda route: route.fulfill(json=payments))
+        tab.goto("http://" + dashboard.address)
+        expect(tab.locator(".metric strong")).to_have_text(["4", "0", "2", "50%", "$3.10", "$1.05"])
+        expect(tab.locator("#autoStatus")).to_have_text("Auto Pay available")
+        expect(tab.locator("#paymentMode")).to_have_value("auto_pay")
+        expect(tab.locator("#dateHint")).to_contain_text("Today")
+        payments["payments"].append(dict(outcome="unknown", cents=200))
+        tab.click("#refresh")
+        expect(tab.locator("#ledgerStatus")).to_have_text("Check Passport")
+        expect(tab.locator("#save")).to_be_disabled()
+        expect(tab.locator("#monthSpent")).to_have_text("$1.05")
+        tab.select_option("#paymentMode", "dry_run")
+        expect(tab.locator("#save")).to_be_enabled()
+        browser.close()

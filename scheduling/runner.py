@@ -15,7 +15,7 @@ from pathlib import Path
 from time import monotonic
 
 from scheduling.activity import recording
-from scheduling.executor import INTERRUPTED_NOTE, TaskExecutor, failure_note, format_execution_log
+from scheduling.executor import ParkingDenied, PaymentBlocked, INTERRUPTED_NOTE, TaskExecutor, failure_note, format_execution_log
 from scheduling.model import FAILED, SUCCEEDED, ScheduledTask, SchedulingError, ValidationError
 from scheduling.store import TaskStore
 
@@ -109,14 +109,20 @@ def _run_locked(
         limit = getattr(executor, "max_lateness", None)
         if limit is not None and started - task.scheduled_at > limit:
             note = _expired_note(limit)
-        elif executor.name == "browser" and store.has_browser_conflict(task):
+        elif executor.name in {"browser", "auto_pay"} and store.has_browser_conflict(task):
             note = "DUPLICATE_TASK: An earlier browser run overlaps this vehicle. No parking was purchased."
         else:
             try:
                 with recording(save_step):
                     note = executor.execute(task, started)
+            except ParkingDenied as error:
+                note = str(error)
             except Exception as error:
-                note = failure_note(error)
+                if executor.name == "auto_pay":
+                    note = ("PAYMENT_BLOCKED: No payment submitted." if isinstance(error, PaymentBlocked)
+                            else "PAYMENT_UNKNOWN: Check Passport. No automatic retry.")
+                else:
+                    note = failure_note(error)
             else:
                 saved = store.finish(task.id, status=SUCCEEDED, finished_at=clock(), note=note)
                 on_saved(saved)

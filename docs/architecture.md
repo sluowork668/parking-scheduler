@@ -56,7 +56,39 @@ flowchart TD
 
 **Results before notifications.** Intermediate events use a task-scoped recorder and fixed English labels. The UI combines those records with lifecycle timestamps. All result dialogs run after the scheduler releases its lock. An unavailable notification service cannot trigger a second execution.
 
-**Local data boundaries.** The HTTP server binds to loopback and serves an allowlist of files. Mutations require the local origin and JSON. The server has no payment or credential endpoints. Other users or processes with access to this Mac may be able to read local task data. The dashboard is designed for one trusted desktop.
+**Dashboard lifecycle.** The [dashboard LaunchAgent](../dashboard/service.py) starts the loopback server in the current macOS login session. The server owns the Auto Pay worker and Keep Awake process. An unexpected worker exit stops the background server so launchd can restart it. The dry run agent remains independent. The desktop web shortcut opens the local URL without starting a second worker.
+
+**Local data boundaries.** The HTTP server binds to loopback and serves an allowlist of files. Mutations require the local origin and JSON. The server exposes read-only payment history. It has no payment submission or credential endpoints. Other users or processes with access to this Mac may be able to read local task data. The dashboard is designed for one trusted desktop.
+
+## Offline payment simulation
+
+The [demo](../tools/payment_demo.py) supplies a fixed clock, synthetic vehicle token and isolated HTML fixture. The [simulation](../scheduling/payment_simulation.py) shares the [read-only quote inspector](../payment_review.py) with the interactive CLI. Neither the scheduler nor the dashboard invokes the demo.
+
+1. Validate the scheduled minute, one-time task, vehicle, zone, duration, itemized fees and limit.
+2. Under a SQLite write lock, reject duplicate task IDs and overlapping time intervals for the same vehicle token. Commit an `unknown` record before any simulated submission.
+3. Recheck the quote. Stop if the fee breakdown changes, even when the new total stays below the limit.
+4. Submit once to the fixture. Require matching reference and cents plus an explicit outcome. An approval also needs an active simulated session.
+5. Save the result. If the process exits or the final write fails, the original `unknown` record still blocks replay in that database.
+
+The log stores no card information, raw page text or license plates. Protection is local to one database. A real payment integration would also need a reliable way to reconcile unknown results with provider records.
+
+## Dashboard Auto Pay
+
+The local dashboard starts a separate worker. Only a new, one-time task with a positive cap and an explicit native macOS authorization receives a binding to its ID, zone, vehicle, time, duration and cap. The binding detects edits within the trusted local store. It cannot protect against someone with write access to the code or database. The worker and the launch agent use the same file lock and claim disjoint sets of tasks. A simulated clock cannot authorize a payment.
+
+The worker selects the requested duration through Choose Stay and requires one saved card. Both checkout paths pin the current confirmation, reserve the attempt and recheck the quote. The [receipt reader](../payment_receipt.py) checks the Passport origin, active session, transaction number, vehicle, zone, timestamps and itemized fees. It ignores payment method rows. An exact replay is idempotent. An ambiguous result remains unresolved.
+
+## Supervised checkout
+
+The interactive [single-payment command](../tools/pay_once.py) is separate from scheduler execution. A fresh confirmation on the configured HTTPS origin is bound to the original dialog, selected vehicle, zone, duration, fee breakdown and current minute. The browser checks for changes immediately before dispatching a single Yes click. No direct payment submission endpoint is exposed over HTTP.
+
+Before dispatch, a SQLite write transaction stores an unresolved attempt. A crash, lost reply or uncertain outcome never initiates a retry. A definitive pre-dispatch mismatch is recorded as blocked. The [local reconciliation command](../tools/reconcile_payment.py) records an operator-verified receipt and resolves the attempt in one transaction. It never calls Passport. The local ledger allows only one unresolved payment at a time.
+
+## Payment history
+
+The dashboard reads a separate local SQLite file through `GET /api/payment-history`. Simulation metadata and the original attempt reservation commit together. The dashboard reads the current attempt outcome directly, so a crash cannot turn an unknown outcome into a successful payment. An explicit demo save uses a separate fixture vehicle token for each independent scenario.
+
+Only the confirmed receipt table contributes to spending. Receipt references and task IDs are unique. Replaying an identical receipt is harmless and conflicting amounts are rejected. The internal receipt writer requires prior verification by a trusted caller. A verified active-session receipt is recorded automatically. Manual reconciliation is a fallback. The response excludes receipt identifiers, license plates, vehicle tokens and raw payment data.
 
 ## Source map
 

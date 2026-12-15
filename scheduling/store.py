@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from scheduling.activity import Step
+from scheduling.vehicle import may_overlap
 from scheduling.model import (
     CANCELED,
     FAILED,
@@ -40,7 +41,9 @@ CREATE TABLE IF NOT EXISTS parking_tasks (
     executor TEXT,
     execution_note TEXT,
     repeat_days TEXT NOT NULL DEFAULT '',
-    series_id TEXT
+    series_id TEXT,
+    payment_approval TEXT NOT NULL DEFAULT '',
+    keep_awake INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_parking_tasks_status_time
     ON parking_tasks (status, scheduled_at);
@@ -60,6 +63,8 @@ _ADDED_COLUMNS = (
     ("execution_note", "TEXT"),
     ("repeat_days", "TEXT NOT NULL DEFAULT ''"),
     ("series_id", "TEXT"),
+    ("keep_awake", "INTEGER NOT NULL DEFAULT 0"),
+    ("payment_approval", "TEXT NOT NULL DEFAULT ''"),
 )
 
 
@@ -88,7 +93,7 @@ class TaskStore:
                     "SELECT vehicle FROM parking_tasks WHERE scheduled_at = ? AND status IN (?, ?)",
                     (_stamp(task.scheduled_at), PENDING, RUNNING),
                 )
-                if any(_vehicle_key(row["vehicle"]) == _vehicle_key(task.vehicle) for row in matches):
+                if any(may_overlap(row["vehicle"], task.vehicle) for row in matches):
                     raise SchedulingError("This vehicle already has a task at that time. Check Upcoming.")
             try:
                 _insert(connection, task)
@@ -100,13 +105,13 @@ class TaskStore:
         with self._connection(create=False) as connection:
             rows = connection.execute(
                 """SELECT vehicle, scheduled_at, duration_minutes FROM parking_tasks
-                   WHERE id != ? AND executor = 'browser' AND status IN (?, ?, ?)
+                   WHERE id != ? AND executor IN ('browser','auto_pay') AND status IN (?, ?, ?)
                    AND COALESCE(execution_note, '') NOT LIKE 'DUPLICATE_TASK:%'
                    AND COALESCE(execution_note, '') NOT LIKE 'EXPIRED:%'""",
                 (task.id, RUNNING, SUCCEEDED, FAILED),
             )
             for row in rows:
-                if _vehicle_key(row["vehicle"]) != _vehicle_key(task.vehicle):
+                if not may_overlap(row["vehicle"], task.vehicle):
                     continue
                 seconds = (task.scheduled_at - _parse_stamp(row["scheduled_at"])).total_seconds()
                 if -task.duration_minutes * 60 < seconds < row["duration_minutes"] * 60:
@@ -202,13 +207,14 @@ class TaskStore:
                 WHERE id = (
                     SELECT id FROM parking_tasks
                     WHERE status = ? AND scheduled_at <= ?
+                      AND (payment_approval <> '') = ?
                       AND (repeat_days = '' OR ? = 'dry_run')
                     ORDER BY scheduled_at ASC, id ASC
                     LIMIT 1
                 )
                 RETURNING *
                 """,
-                (RUNNING, started, executor_name, PENDING, started, executor_name),
+                (RUNNING, started, executor_name, PENDING, started, executor_name == "auto_pay", executor_name),
             ).fetchone()
             if row is not None:
                 _advance(connection, _task(row), now)
@@ -243,6 +249,37 @@ class TaskStore:
             raise SchedulingError("This task is not running, so its result was not saved.")
         return _task(row)
 
+    def sync_confirmed_payments(self, now: datetime) -> int:
+        """Repair only previously unresolved tasks with a matching paid ledger entry."""
+        from scheduling.payment_history import history_path
+
+        history = history_path(self.path)
+        if not self.path.exists() or not history.exists():
+            return 0
+        with self._connection(create=False) as db:
+            db.execute("ATTACH DATABASE ? AS ledger", (str(history),))
+            if not db.execute("SELECT 1 FROM ledger.sqlite_master WHERE name='live_attempts'").fetchone():
+                return 0
+            db.execute("BEGIN IMMEDIATE")
+            rows = db.execute("""
+                SELECT t.id FROM parking_tasks t
+                JOIN ledger.live_attempts a ON a.task_id = t.id
+                JOIN ledger.confirmed_receipts r ON r.task_id = t.id
+                WHERE t.executor = 'auto_pay' AND t.payment_approval <> ''
+                  AND t.status = 'failed' AND t.execution_note GLOB 'PAYMENT_UNKNOWN:*'
+                  AND a.outcome = 'paid' AND length(trim(r.reference)) > 0
+                  AND a.zone = t.zone_number AND a.minutes = t.duration_minutes
+                  AND a.limit_cents = t.max_charge_cents AND a.cents <= t.max_charge_cents
+                  AND unixepoch(a.recorded_at) BETWEEN unixepoch(t.started_at) AND unixepoch(t.finished_at)
+                  AND (a.zone, a.minutes, a.recorded_at, a.parking, a.convenience, a.cents)
+                    = (r.zone, r.minutes, r.recorded_at, r.parking, r.convenience, r.cents)
+            """).fetchall()
+            for row in rows:
+                db.execute("UPDATE parking_tasks SET status=?, execution_note=? WHERE id=?",
+                           (SUCCEEDED, "PAID: Payment confirmed after receipt reconciliation.", row["id"]))
+                _event(db, row["id"], now, Step.RECONCILED)
+            return len(rows)
+
     def fail_running(self, now: datetime, note: str) -> list[ScheduledTask]:
         """Mark leftover running tasks failed so a restart cannot run them again."""
         if not self.path.exists():
@@ -251,7 +288,9 @@ class TaskStore:
             rows = connection.execute(
                 """
                 UPDATE parking_tasks
-                SET status = ?, finished_at = ?, execution_note = ?
+                SET status = ?, finished_at = ?, execution_note = CASE WHEN payment_approval <> ''
+                    THEN 'PAYMENT_UNKNOWN: Interrupted. Check Passport before any new attempt.'
+                    ELSE ? END
                 WHERE status = ?
                 RETURNING *
                 """,
@@ -286,10 +325,6 @@ def _activity(connection, task_id):
     return _task(row), [(_parse_stamp(e["recorded_at"]), Step[e["step"]]) for e in events]
 
 
-def _vehicle_key(value):
-    return " ".join(value.casefold().split())
-
-
 def _event(connection, task_id, at, step):
     connection.execute(
         "INSERT INTO task_activity (task_id, recorded_at, step) VALUES (?, ?, ?)",
@@ -311,8 +346,8 @@ def _insert(connection, task):
         INSERT INTO parking_tasks (
             id, zone_number, vehicle, duration_minutes, scheduled_at,
             timezone, fold, status, created_at, max_charge_cents,
-            started_at, finished_at, executor, execution_note, repeat_days, series_id
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            started_at, finished_at, executor, execution_note, repeat_days, series_id, payment_approval, keep_awake
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, _row(task),
     )
 
@@ -335,6 +370,8 @@ def _row(task: ScheduledTask) -> tuple:
         task.execution_note,
         task.repeat_days,
         task.series_id,
+        task.payment_approval,
+        int(task.keep_awake),
     )
 
 
@@ -356,6 +393,8 @@ def _task(row: sqlite3.Row) -> ScheduledTask:
         execution_note=row["execution_note"],
         repeat_days=row["repeat_days"],
         series_id=row["series_id"],
+        payment_approval=row["payment_approval"],
+        keep_awake=bool(row["keep_awake"]),
     )
 
 

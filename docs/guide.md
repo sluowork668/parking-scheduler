@@ -20,25 +20,47 @@ In a new terminal, run `source .venv/bin/activate` again. The browser executor a
 
 ## Local dashboard
 
-After setup, double-click **Parking Scheduler.command** in Finder or run `.venv/bin/python main.py dashboard` in the project directory. The default browser opens [Parking Scheduler](http://127.0.0.1:8765/). Keep the launcher window open while using the dashboard. Control-C stops the web server without removing tasks or changing the launch agent.
+Open [Parking Scheduler](http://127.0.0.1:8765/) in your browser. With the [background service](#dashboard-background-service) installed, you can close Terminal and use a bookmark or desktop Internet location shortcut. The header shows **Background service** when connected to that service.
+
+For foreground use, double-click **Parking Scheduler.command** in the project folder or run `.venv/bin/python main.py dashboard`. If this starts a foreground server, keep its launcher open. Control-C stops that server. If a dashboard is already running, the command opens it instead of starting another copy.
 
 1. Enter the parking zone and vehicle label. Suggestions come from previous tasks on this Mac and can include test vehicles.
 2. Choose a future date and start time in Eastern time. Select a preset duration or enter a custom number of minutes.
-3. Click **Schedule dry run** to save the task in the same SQLite database used by the CLI. The installed launch agent runs simulations while the Mac is awake and the user is logged in. The dashboard does not install or start the scheduler.
+3. For a simulation, choose **Payment Mode → Dry Run** and click **Schedule dry run** to save the task in the same SQLite database used by the CLI. The installed launch agent runs simulations while the Mac is awake and the user is logged in. The launch agent handles only dry runs.
 4. Open a task to read its result, cancel a pending task or copy the zone, vehicle and duration with **Use again**. Check the date and time before saving another task. The list refreshes every 15 seconds while visible.
 
-The dashboard listens only on the loopback interface. It displays saved vehicle labels and task details to users of this Mac. It never requests credentials, opens Passport, starts parking or pays.
+The dashboard listens only on the loopback interface. It displays saved vehicle labels and task details to users of this Mac. The form never requests a card number, PIN or verification code.
+
+### One-time Auto Pay
+
+**Auto Pay can charge real money.** New tasks default to Auto Pay when the local worker is available. Only use Auto Pay for a real parking need when the vehicle, zone and posted restrictions are correct. A supervised live payment succeeded. A [scheduled checkout](validation.md) also succeeded while the Mac was locked.
+
+1. Keep the dashboard server running, stay logged in to macOS and keep the Mac awake and online. Close any project Chromium window using the saved profile. Use a unique Passport vehicle nickname and exactly one saved card. The worker uses the single saved card available at execution time.
+2. Enter the task and select **Auto Pay**. This resets Repeat to Never. Enter a positive USD maximum including all fees. Select **Review Auto Pay task**.
+3. Review the macOS dialog. **Authorize once** permits a single real checkout for that task. Cancel or timeout saves nothing. No action is needed at execution. Cancel a pending task in Upcoming to withdraw approval. **Use again** always returns to Dry run.
+4. The server checks every five seconds. The browser tab can close. In background mode, the worker runs independently of Terminal. An approved task more than two minutes late cannot pay. The worker refuses unexpected screens, missing or multiple cards, unsupported durations, mismatched totals and unresolved prior attempts. It does not change a requested duration to match a different available option.
+5. Check Payment History and Passport. **Paid** requires a matching active session and transaction number. **Unknown** blocks automatic resubmission. Check the provider before using the reconciliation command below. Another phone, account or database is outside the duplicate guard.
+
+Recurring tasks and the installed launch agent remain dry runs. Changing the form does not authorize any previous task. The dashboard worker uses the actual system time and cannot be triggered through a simulated scheduler clock.
+
+### Payment History
+
+On desktop, **Payment History** sits to the right of **Tasks**. Narrower windows place it below the task list. **Payments** shows local checkout attempts and confirmed receipts. **Total paid** sums those receipts in USD. It does not include quotes, charge limits, task dry runs or simulated outcomes. The dashboard does not import past Passport statements. A zero balance here only describes this local history.
+
+Choose **Simulations** to inspect offline attempts. Expand a row for duration, parking fee, convenience fee, quoted total and limit. The timestamp is when the simulation was recorded. An unknown outcome blocks automatic retry in its attempt log. History refreshes with the dashboard. If the history database is unavailable, the amount shows a dash and task scheduling remains available.
+
+To keep a set of fictional examples on this Mac, run `python -m tools.payment_demo --save-history`. Each run adds eight simulations. The over-limit case never reaches a reservation and a blocked replay does not create another record. Running without the flag still uses disposable files.
 
 ### Payment Safety
 
-Open **New task → Payment Safety** to set an optional **Maximum charge (USD)** for each occurrence, including fees. The dashboard stores the limit in cents. **Use again** and recurring tasks carry it over. Dry runs never fetch prices. The CLI also accepts `--max-charge 12.50` for task creation and standalone browser preparation.
+Open **Schedule Parking → Payment Safety** to set a **Maximum charge (USD)** for each occurrence, including fees. The limit is required for Auto Pay and optional for Dry Run. The dashboard stores it in cents. **Use again** and recurring tasks carry it over. Dry runs never fetch prices. The CLI also accepts `--max-charge 12.50` for task creation and standalone browser preparation.
 
 - The dashboard and CLI reject a second pending or running task for the same vehicle and start time. Before opening a browser, the scheduler also checks earlier browser runs for overlapping times. These checks compare normalized vehicle labels within one SQLite database. They cannot detect bookings made elsewhere.
 - Browser preparation stops on an active parking session or unexpected payment screen. It checks the zone before selecting one matching vehicle, then validates the duration and any recognized zone or vehicle labels on the duration screen.
 - With a limit, the browser requires a single explicitly labeled, positive dollar total on the duration screen. A convenience fee alone is insufficient. Missing, conflicting, unreadable or over-limit totals stop preparation. Without a limit, preparation can finish but the charge remains unverified.
-- Preparation ends automatically after the checks. No review action is required. Payments are disabled, and existing tasks do not authorize charges.
+- Preparation ends automatically after the checks. No review action is required. The preparation command cannot authorize charges.
 
-The live site may show a total only on a later screen. The agent will not click through to find it. A **Payment Not Required** notice ends preparation before any price check.
+The live site may show a total only on a later screen. The read-only preparation command will not click through to find it. A **Payment Not Required** notice ends preparation before any price check.
 
 ### Activity Log
 
@@ -48,18 +70,23 @@ The timeline combines saved task timestamps with individual events in SQLite. Ea
 
 Dry runs record simulation only. Browser preparation records the steps reached, such as sign-in confirmation, zone submission, vehicle selection and duration verification. An error or a no-payment notice ends the flow. Completion does not confirm a parking purchase. Event labels come from a fixed list and exclude credentials, vehicle labels and raw page content.
 
+If Passport shows **Parking Not Allowed** after zone submission, the task fails without dismissing the dialog or submitting payment. The Activity Log and macOS alert report **Daily limit reached** only when the message explicitly identifies today's maximum parking duration. Other refusals show **Parking not allowed**. The scheduler saves a fixed reason and never copies the popup body into the log. Auto Pay does not retry or switch zones.
+
 ### Dashboard statistics
 
-The four totals cover all saved tasks, regardless of the selected list filter. They refresh with the task list. Each saved occurrence of a recurring task counts separately.
+**System Status** reports the local Auto Pay worker, payment availability, Mac responsiveness, browser network status and unresolved payments. The update time is Eastern. An awake Mac can still fall asleep later. The network indicator does not test Passport connectivity. An unresolved payment blocks new Auto Pay submissions.
+
+The six metrics use all local records regardless of the selected list filter. They refresh with the task list. Each saved occurrence of a recurring task counts separately.
 
 - **Total Tasks** includes canceled tasks.
 - **Completed** counts successful executions across all modes. This does not confirm a parking purchase.
-- **Dry Run Success Rate** divides successful dry runs by successful plus failed dry runs. A dash means no dry run has finished yet. Hover over the percentage to see the counts.
+- **Auto Pay Success Rate** divides confirmed paid tasks by finished Auto Pay tasks, excluding no-fee results. Failures and unresolved results count in the denominator. Canceled, pending, running, supervised and simulated tasks are excluded. Hover for counts. A dash means there are no qualifying tasks.
+- **Total Spent** sums confirmed local receipts, including supervised purchases. **This Month** uses the same receipts for the current calendar month in New York. Neither includes simulations or unverified payments.
 - **Upcoming** counts pending tasks. A task in progress remains visible in the Upcoming list until it finishes, but no longer counts as pending.
 
 ### Recurring dry runs
 
-In **New task**, choose **Repeat**. **Never** keeps the task one-time. Choose **Every day**, **Every weekday** (Monday through Friday), **Every week** on the selected date's weekday, **Every Saturday**, or **Custom** for any combination of weekdays. The date is the earliest possible start. Check the next three dates before saving.
+In **Schedule Parking**, select **Dry Run** and choose **Repeat**. **Never** keeps the task one-time. Choose **Every day**, **Every weekday** (Monday through Friday), **Every week** on the selected date's weekday, **Every Saturday**, or **Custom** for any combination of weekdays. The date is the earliest possible start. Check the next three dates before saving.
 
 For example, set the start time to **08:00 AM**, select **Every Saturday**, and click **Schedule dry run**. The first Saturday on or after the selected date must still be in the future. Recurring tasks are limited to simulation, even when the browser executor runs manually.
 
@@ -92,6 +119,21 @@ Only pending tasks can be canceled. For CLI creation, `--timezone` takes an IANA
 
 ## Background scheduling
 
+### Dashboard background service
+
+The optional per-user service runs the dashboard, Auto Pay worker and power manager. It starts in your graphical login session without opening a browser. The dashboard stays on `127.0.0.1:8765`. Installing the service does not authorize purchases. Previously approved tasks can execute when due.
+
+Before switching modes, check that no task is running or due soon. Stop a foreground server using Control-C in its launcher. From the project root, run the following commands.
+
+```bash
+.venv/bin/python -m dashboard.service install
+.venv/bin/python -m dashboard.service status
+```
+
+The installer checks the process ID against launchd and the local service health endpoint. A different application using port 8765 must be closed separately. The service restarts after an unexpected exit. A restart ends manual Keep Awake sessions. It restores automatic requests for active tasks. Check Passport before retrying an interrupted payment.
+
+To stop automatic startup and remove the dashboard agent, run `.venv/bin/python -m dashboard.service uninstall` when idle. Tasks and payment records remain on disk. This does not cancel existing approvals or remove the separate dry run agent. Uninstall before moving the project, then install from the new directory. Use `.venv/bin/python -m dashboard.service print-plist` to inspect the configuration.
+
 ### Install the launch agent
 
 The dashboard works independently of the background scheduler. To schedule simulations while logged in on this Mac, inspect the configuration and install the per-user agent.
@@ -105,6 +147,22 @@ python main.py scheduler status
 The installer asks for confirmation. Pass `--yes` to accept the summary without a prompt. The agent uses the Python interpreter in `.venv` when present. It runs approximately once a minute while the Mac is awake, at login and after wake. It cannot wake the Mac or run while powered off. The job always uses `data/tasks.sqlite` and the dry run executor.
 
 To stop background checks, run `python main.py scheduler uninstall`. This keeps saved tasks. If you move the project, reinstall the agent so its paths are current.
+
+### Keep Mac Awake
+
+Open **System Status → Keep Mac Awake** to start a manual session. Protection begins immediately. To change the duration or stop it, reopen the same control. **Off** means this dashboard holds no idle-sleep assertion. Other apps and macOS settings can still keep the Mac awake.
+
+| Option | When it ends |
+| --- | --- |
+| Until Next Scheduled Task | When the earliest pending task at activation finishes, fails or is canceled. Adding an earlier task later does not change the target. |
+| Custom | After the selected number of hours and minutes. |
+| Until Manually Stopped | When you stop manual protection or quit the dashboard server. |
+
+For automatic protection, check **Keep Mac awake until this task finishes** before saving a task. The box is off by default and applies to one occurrence, including the first occurrence of a recurring dry run. Canceling that occurrence releases its request. Overlapping requests share one managed process. Stopping a manual session leaves any task requests in effect. A task that never runs can keep the Mac awake until canceled. Make sure the dry run scheduler is installed when using automatic protection for simulations.
+
+Closing the browser tab leaves the local dashboard server running. Quitting the server stops protection. Restarting the server restores protection for pending and running tasks that requested it. Manual sessions end when the server quits. The dashboard uses the built-in macOS command `caffeinate -i -w <server-pid>` and never terminates an independently started process. Keep the lid open and stay logged in. The display can turn off. This feature cannot wake a sleeping or powered-off Mac.
+
+The dashboard checks battery percentage and power source every 30 seconds. On battery power at 20% or below, a warning appears in System Status. During protection, the Mac also shows a temporary alert at 20% and another at 10%. Connecting power or charging above 20% resets these alerts. Consider external power for overnight scheduling.
 
 ### Keep Mac awake temporarily
 
@@ -159,6 +217,8 @@ The app caches secure Passport session cookies in the macOS Keychain under `park
 
 ## Browser preparation
 
+Use a unique saved vehicle label. On the vehicle list, Passport may prefix a nickname with the plate and state, as in `TEST01 (MA) - Blue Car`. Either the full label or the exact nickname `Blue Car` can select this row. Partial nicknames and multiple matches stop preparation. Overlap checks compare saved labels, parsed nicknames and any common plate/state pair in the same database. Use a consistent nickname because two different nicknames alone cannot identify the same car.
+
 Browser preparation is off by default. `scheduler run` without `--executor browser` is still a dry run, including when `--allow-browser` is passed by itself. The launchd agent does not pass `--executor browser`, so installing it cannot open Passport.
 
 A browser run claims due tasks in the database you name, opens Passport, and reuses the existing preparation flow: zone, saved vehicle, and duration. It then reads the duration screen. Success stays in the existing status `succeeded`. When the duration is set and verified, the note starts with `PREPARED`, and the log says `Result: prepared, not purchased`. `task show` prints that note. Status `succeeded` means the executor finished. It does not mean Passport confirmed a parking session.
@@ -198,16 +258,59 @@ The clock override changes the local scheduler only. Passport uses the actual ti
 
 For interactive preparation outside the scheduler, `python parking.py --vehicle "Blue Sedan" --zone 4102 --minutes 60 --max-charge 8.00` may sign in with the Keychain. It runs immediately and does not use the task database or its overlap checks. Legacy `--date` and `--payment-time` arguments do not schedule execution.
 
+### Inspect a confirmation without paying
+
+The interactive command can check a manually opened **Please Confirm** dialog once. The following example uses a fictional vehicle and an illustrative USD limit. This is a live login and preparation command. It does not use the scheduler database or check other bookings.
+
+```bash
+python parking.py --zone 4102 --vehicle "Blue Car" --minutes 120 --max-charge 5.00 --inspect-confirmation
+```
+
+The program stops at its usual preparation boundary. If a confirmation is available, leave it open and press Enter in Terminal at the inspection prompt. **Do not press Yes or Confirm on the site.** Stop if any step is unclear. The program does not navigate through payment screens or fill card details.
+
+The inspector requires one visible dialog with the expected Yes and No controls. It checks the zone, the state and plate from the selected vehicle, and the stay length using Eastern time. For immediate starts, a quote outside the current minute is flagged for refresh. Ambiguous times also stop verification. It checks that the parking fee plus the convenience fee equals the positive total in cents and that the total is within the specified limit. A missing limit leaves the quote unverified.
+
+The check prints a redacted summary. It skips payment method rows and never clicks either button. A matching quote cannot authorize payment or establish that the account has no other transactions. The launch agent runs simulations only.
+
+### Supervised one-time checkout
+
+**This separate command can charge real money.** It is intended for one attended parking session. One supervised submission using a saved card was verified on Passport. Use the read-only inspector or offline demo to test without paying. The dashboard, scheduler, existing tasks and ordinary preparation commands cannot invoke this entry point.
+
+- Run `python -m tools.pay_once --help` to see the required zone, vehicle, duration and charge limit. There are no defaults for these options. The command requires an interactive terminal.
+- Verify the local rules, vehicle, payment method and any existing sessions. The browser stops for manual navigation to **Please Confirm**. Never click Yes yourself while using this command. Enter alone cancels the terminal prompt.
+- Typing `REVIEW` inspects the current dialog. Only the exact payment phrase shown in Terminal authorizes a single submission. A change to the dialog or a start time outside the current minute invalidates that authorization. The command never fills payment information.
+- The program checks the active session for up to 12 seconds. If verification fails, it waits one second and checks the same page once more for up to 12 seconds. This step never reloads checkout or submits a second payment. A location may include a parenthetical direction before the final zone number. The vehicle, zone, start minute, duration, fees, total and transaction reference must all pass verification. An unverified attempt remains **Unknown**. Check Passport for an active session and the actual receipt. Do not retry an uncertain charge. One unresolved local attempt or an overlapping confirmed stay blocks another submission, even for a different vehicle on this Mac.
+- Run `python -m tools.reconcile_payment` only to update local history. Verify the zone, vehicle, amount, date and time independently. A matching receipt total and reference can be recorded as paid. Reconciliation and dashboard startup sync verified payments to matching unresolved Auto Pay tasks. The timeline retains the initial inconclusive result and the later confirmation. Only record a rejection if the provider confirms no charge. A missing receipt, timeout or inactive session alone is insufficient. Leave an ambiguous result unresolved.
+- The receipt check uses the visible active session. It cannot independently verify bank settlement. Duplicate protection covers this local history file only. Other devices, accounts and deleted history are outside its scope.
+
+### Offline payment demo
+
+Run `python -m tools.payment_demo` after installing Chromium. The demo takes no account information. It opens a fresh offline browser context for each scenario, generates a fictional confirmation page in memory and submits only to that page. No task database, saved browser profile, Keychain or payment service is involved.
+
+The demo checks an immediate one-time quote against a $5.00 limit. The over-limit scenario lowers the limit to $4.54 for a $4.55 quote. Each line prints a simulated outcome and the number of synthetic submissions.
+
+| Outcome | Meaning |
+| --- | --- |
+| `blocked` | The task or quote failed a check, or the attempt could not be recorded before submission. |
+| `duplicate` | An existing attempt or an overlapping interval for the same synthetic vehicle prevented submission. |
+| `success` | A matching simulated reference, amount, approval and active session were all present. |
+| `declined` or `failed` | The fixture returned an explicit matching rejection or failure with no active session. |
+| `unknown` | The result could not be confirmed. The simulator never retries automatically. |
+
+By default the demo reopens the same temporary SQLite file after a simulated disconnect to check replay protection. It deletes all demo data on exit. A new invocation starts a separate rehearsal. These synthetic receipts do not establish how Passport confirms a real transaction.
+
 ## Local files and privacy
 
 The original Keychain service and launchd label are retained so existing credentials and installed schedules continue to work after the rename.
 
 | Location | Contents |
 | --- | --- |
+| `data/tasks.sqlite.payments.sqlite` | Optional local receipt and simulation history, separate from task data |
 | `data/tasks.sqlite` | Task details, vehicle labels, results and activity events |
 | `data/scheduler.log`, `data/scheduler.err.log` | Background output and errors |
 | `data/login-paused` | Marker that prevents repeated PIN attempts |
 | `.browser-profile/` | Persistent Chromium profile |
-| `~/Library/LaunchAgents/com.parking-agent.scheduler.plist` | Optional launch agent with local paths |
+| `~/Library/LaunchAgents/com.parking-agent.scheduler.plist` | Optional dry run agent |
+| `~/Library/LaunchAgents/com.parking-scheduler.dashboard.plist` | Optional dashboard service |
 
 Git ignores the local data directory and browser profile. Text logs mask labels containing digits but may show nicknames, task times and zone numbers. Keep local databases, logs and screenshots private. Use the [synthetic capture tool](validation.md#reproduce-the-screenshots) for project images.

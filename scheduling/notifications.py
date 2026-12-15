@@ -19,6 +19,8 @@ end run
 """
 
 _FAILURES = {
+    "DAILY_LIMIT_REACHED": "Passport reports that today's parking limit has been reached.",
+    "PARKING_NOT_ALLOWED": "Parking not allowed by Passport. Check local restrictions.",
     "AUTH_REQUIRED": "Sign-in failed. Check your Passport account.",
     "ZONE_NOT_FOUND": "Could not verify the parking zone. Check the zone number.",
     "VEHICLE_NOT_FOUND": "Could not select the vehicle. Check your saved vehicles.",
@@ -36,7 +38,11 @@ def notification_text(task: ScheduledTask) -> tuple[str, str]:
     note = task.execution_note or ""
     code = note.partition(":")[0]
     label = f"Zone {task.zone_number} · Scheduled for {task.local_time():%H:%M %Z}"
-    if note == INTERRUPTED_NOTE:
+    if task.executor == "auto_pay" and code == "PAID" and task.status == SUCCEEDED:
+        message = f"Payment confirmed. Parking session verified for {task.duration_minutes} minutes."
+    elif task.executor == "auto_pay" and code == "PAYMENT_UNKNOWN":
+        message = "Payment status unknown. Check Passport. Do not retry."
+    elif note == INTERRUPTED_NOTE:
         message = "The previous run was interrupted. No retry was attempted. Check your parking status."
     elif task.executor == "dry_run":
         result = "completed" if task.status == SUCCEEDED else "failed"
@@ -58,3 +64,15 @@ def notify_task(task: ScheduledTask, *, banner: bool = False) -> None:
         ["/usr/bin/osascript", "-e", _BANNER if banner else _DIALOG, *notification_text(task)],
         check=True, timeout=5 if banner else 20, capture_output=True,
     )
+
+
+def notify_low_battery(percent: int) -> None:
+    """Show a bounded local alert without interrupting the scheduling loop."""
+    try:
+        subprocess.run(
+            ["/usr/bin/osascript", "-e", _DIALOG, f"Low battery ({percent}%)",
+             "Connect power to keep your Mac awake for scheduled tasks."],
+            timeout=20, capture_output=True,
+        )
+    except (OSError, subprocess.SubprocessError):
+        pass

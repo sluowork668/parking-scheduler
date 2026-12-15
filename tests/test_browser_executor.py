@@ -803,3 +803,156 @@ def test_checked_preparation_ends_without_review_or_payment(page, tmp_path):
     assert [step.name for _, step in events][-2:] == ["LIMIT_OK", "VERIFIED"]
     assert "review" not in saved.execution_note.lower()
     PAGES.assert_payment_controls_untouched(PAGES.click_counts(page))
+
+
+def _confirmation(page):
+    fields = [
+        ("Zone", "6840"), ("License Plate", "MA TEST01"),
+        ("Start", "Mon, Dec 14, 01:13 PM"), ("End", "Mon, Dec 14, 03:13 PM"),
+        ("Parking Fee", "$4.00"), ("Convenience Fee", "$0.55"), ("Total Fee", "$4.55"),
+        ("Payment Info", "PRIVATE"), ("Payments", "PRIVATE"),
+    ]
+    rows = "".join(
+        f'<div class="line-item-sec"><label class="line-item-key">{key}:</label>'
+        f'<label class="line-item-value">{value}</label></div>' for key, value in fields
+    )
+    page.set_content(f"""
+        <div id="updateCard" class="ui-page-active">
+          <div class="ui-popup-active"><section role="dialog">
+            <h1 id="confirmationPopupHeader">Please Confirm</h1>
+            <div class="confirmation-items-list">{rows}</div>
+            <button>Yes</button><button>No</button>
+          </section></div>
+        </div>
+        <script>
+          window.interacted = false;
+          for (const event of ['click', 'input', 'submit']) {{
+            document.addEventListener(event, () => window.interacted = true);
+          }}
+          for (const el of document.querySelectorAll('.line-item-value')) {{
+            if (el.textContent === 'PRIVATE') Object.defineProperty(el, 'innerText', {{
+              get() {{ window.interacted = true; throw Error('Sensitive field accessed'); }}
+            }});
+          }}
+        </script>
+    """)
+
+
+def _review(page, limit=455, label="TEST01 (MA) - Blue Car", now=None):
+    from payment_review import inspect_confirmation
+
+    task = parking.ParkingTask("6840", "Blue Car", 120, max_charge_cents=limit)
+    result = inspect_confirmation(
+        page, task, label, now=now or datetime(2026, 12, 14, 18, 13, tzinfo=timezone.utc)
+    )
+    assert not page.evaluate("window.interacted")
+    for private in ("TEST01", "Blue Car", "PRIVATE"):
+        assert private not in repr(result) + result.summary()
+    return result
+
+
+def test_read_only_confirmation(page):
+    _confirmation(page)
+    quote = _review(page)
+    assert quote.issues == ()
+    assert (quote.parking_cents, quote.convenience_cents, quote.total_cents) == (400, 55, 455)
+    assert quote.minutes == 120
+    assert "No payment authorized" in quote.summary()
+    assert not _review(page, 500).issues
+    assert "exceeds" in _review(page, 454).summary()
+    assert "No valid charge limit" in _review(page, None).summary()
+    assert "Vehicle not verified" in _review(page, label=None).summary()
+    assert "Vehicle not verified" in _review(page, label="TEST01 (MA) - Other").summary()
+    later = datetime(2026, 12, 14, 18, 24, tzinfo=timezone.utc)
+    assert "Start time differs" in _review(page, now=later).summary()
+
+
+@pytest.mark.parametrize(("key", "value", "reason"), [
+    ("Zone", "68400", "Zone mismatch"),
+    ("License Plate", "NY TEST01", "Vehicle not verified"),
+    ("License Plate", "MA TEST02", "Vehicle not verified"),
+    ("End", "Mon, Dec 14, 03:14 PM", "Duration mismatch"),
+    ("Start", "Unknown", "times could not be verified"),
+    ("Total Fee", "$4.54", "breakdown"),
+    ("Parking Fee", "$3.90", "breakdown"),
+    ("Convenience Fee", "-$0.55", "Unrecognized"),
+    ("Total Fee", "$4.55 $4.50", "Unrecognized"),
+    ("Total Fee", "$4.555", "Unrecognized"),
+])
+def test_reject_wrong_confirmation_details(page, key, value, reason):
+    _confirmation(page)
+    row = page.locator(".line-item-sec").filter(has_text=key + ":")
+    row.locator(".line-item-value").evaluate("(e, v) => e.textContent = v", value)
+    assert reason in _review(page).summary()
+
+
+@pytest.mark.parametrize("change", [
+    "row.remove()", "row.after(row.cloneNode(true))",
+    "row.querySelector('label').textContent = 'Tax:'",
+    "dialog.after(dialog.cloneNode(true))",
+    "dialog.querySelector('button').textContent = 'Continue'",
+    "dialog.querySelector('button').disabled = true",
+    "dialog.querySelector('h1').textContent = 'Processing'",
+    "dialog.insertAdjacentHTML('afterend', '<div id=sessionItems>Active</div>')",
+])
+def test_unexpected_confirmation_never_passes(page, change):
+    _confirmation(page)
+    page.evaluate("""() => {
+        const dialog = document.querySelector('[role=dialog]');
+        const row = document.querySelector('.line-item-sec');
+    """ + change + "; }")
+    assert _review(page).total_cents is None
+    assert _review(page).issues
+
+
+def test_full_label_and_nickname_conflict(tmp_path):
+    store = TaskStore(tmp_path / "test.sqlite")
+    first = _task("one", "TEST01 (MA) - Blue Car")
+    store.add(first)
+    store.claim_next(first.scheduled_at, "browser")
+    for vehicle in ("blue car", "TEST01 (MA) - Renamed"):
+        assert store.has_browser_conflict(_task("two", vehicle))
+    assert not store.has_browser_conflict(_task("two", "Blue Car 2"))
+
+
+def test_supervised_inspector_cli(page, monkeypatch, capsys):
+    import sys
+
+    PAGES.open_app(page, afterVehicle="stay")
+    page.locator(".vehicleDescription").first.evaluate(
+        "e => e.textContent = 'TEST01 (MA) - Blue Car'"
+    )
+
+    def show_confirmation(prompt):
+        assert "do not click Yes" in prompt
+        assert PAGES.click_counts(page)["shortcut"] == 0
+        _confirmation(page)
+        return ""
+
+    monkeypatch.setattr(sys, "argv", [
+        "parking.py", "--zone", "6840", "--vehicle", "Blue Car", "--minutes", "120",
+        "--inspect-confirmation", "--max-charge", "4.54",
+    ])
+    monkeypatch.setattr(passport, "open_passport_site", lambda attempt_login, on_ready: on_ready(page))
+    monkeypatch.setattr("builtins.input", show_confirmation)
+    parking.main()
+    output = capsys.readouterr().out
+    assert "Total fee $4.55" in output and "exceeds the maximum of $4.54" in output
+    assert "Vehicle not verified" not in output and "TEST01" not in output
+    assert not page.evaluate("window.interacted")
+
+
+@pytest.mark.parametrize("title,body,extra,expected", [
+    ("Parking Not Allowed", "You have reached the maximum parking duration for today.", False, "DAILY_LIMIT_REACHED"),
+    ("Parking Not Allowed", "Private notice", False, "PARKING_NOT_ALLOWED"),
+    ("Parking Not Allowed", "You have reached the max parking duration for today.", True, UNEXPECTED_LAYOUT),
+    ("Other", "You have reached the max parking duration for today.", False, UNEXPECTED_LAYOUT),
+])
+def test_parking_refusal_is_scoped_to_one_dialog(page, capsys, title, body, extra, expected):
+    PAGES.open_app(page, popupTitle=title, popupBody=body, extraDialog=extra)
+    report = run_preparation(page, _parking())
+    assert not report.ok and report.code == expected
+    assert body not in report.detail and body not in capsys.readouterr().out
+    counts = PAGES.click_counts(page)
+    assert counts["plateContinue"] == counts["vehicle"] == 0
+    PAGES.assert_payment_controls_untouched(counts)

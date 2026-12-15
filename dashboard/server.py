@@ -1,8 +1,12 @@
-"""Local scheduling UI. No Passport, credentials or payment endpoints."""
+"""Local scheduling UI. No Passport, credential or money movement endpoints."""
 
+from dataclasses import replace
 import json
+import os
 import sqlite3
 import webbrowser
+from threading import Event, Thread
+from auto_pay import approve_once, serve_payments
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -10,8 +14,10 @@ from urllib.request import urlopen
 from urllib.parse import unquote
 from zoneinfo import ZoneInfo
 
+from dashboard.power import PowerManager
 from scheduling.activity import timeline
 from scheduling.model import DEFAULT_TIMEZONE, SchedulingError, plan_task
+from scheduling.payment_history import PaymentHistory, history_path
 from scheduling.store import DEFAULT_DATABASE, TaskNotFound, TaskStore
 
 ASSETS = Path(__file__).parent
@@ -19,6 +25,7 @@ TYPES = {"index.html": "text/html", "app.css": "text/css", "app.js": "text/javas
          "street.svg": "image/svg+xml"}
 HOST = "127.0.0.1"
 PORT = 8765
+SERVICE_LABEL = "com.parking-scheduler.dashboard"
 
 
 def public_task(task):
@@ -26,7 +33,7 @@ def public_task(task):
     note = task.execution_note
     if note and note.startswith("PREPARED:"):
         note = note.replace("Manual review required. ", "")
-    return dict(repeatDays=task.repeat_days, id=task.id, zone=task.zone_number, vehicle=task.vehicle,
+    return dict(keepAwake=task.keep_awake, autoPay=bool(task.payment_approval), repeatDays=task.repeat_days, id=task.id, zone=task.zone_number, vehicle=task.vehicle,
                 minutes=task.duration_minutes, scheduled=task.scheduled_at.isoformat(),
                 timezone=task.timezone, status=task.status, executor=task.executor,
                 note=note, maxCharge=task.max_charge_cents,
@@ -34,10 +41,29 @@ def public_task(task):
 
 
 class Dashboard(ThreadingHTTPServer):
-    def __init__(self, database=DEFAULT_DATABASE, port=PORT):
+    @property
+    def auto_pay_available(self):
+        return self.enable_payments and bool(self.worker and self.worker.is_alive())
+
+    def __init__(self, database=DEFAULT_DATABASE, port=PORT, *, enable_payments=False):
+        self.enable_payments = enable_payments
+        self.worker = None
+        self.background = False
         self.store = TaskStore(database)
+        self.history = PaymentHistory(history_path(database))
+        self.power = PowerManager(self.store)
         super().__init__((HOST, port), Handler)
         self.address = f"{HOST}:{self.server_port}"
+
+
+    def service_actions(self):
+        if self.background and self.worker is not None and not self.worker.is_alive():
+            raise RuntimeError("Dashboard worker exited.")
+        self.power.tick()
+
+    def server_close(self):
+        self.power.close()
+        super().server_close()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -59,6 +85,18 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.headers.get("Host") != self.server.address:
             return self.reply(403, {})
+        if self.path == "/api/service":
+            return self.reply(200, dict(name=SERVICE_LABEL,
+                                        pid=os.getpid(), online=self.server.auto_pay_available,
+                                        background=self.server.background))
+        if self.path == "/api/power":
+            self.server.power.tick()
+            return self.reply(200, self.server.power.snapshot())
+        if self.path == "/api/payment-history":
+            try:
+                return self.reply(200, self.server.history.read())
+            except (sqlite3.Error, OSError):
+                return self.reply(503, {"error": "Payment history unavailable."})
         if self.path.startswith("/api/activity/"):
             try:
                 task, events = self.server.store.activity(unquote(self.path[len("/api/activity/"):]))
@@ -73,7 +111,10 @@ class Handler(BaseHTTPRequestHandler):
                 tasks = self.server.store.list_tasks()
             except sqlite3.Error:
                 return self.reply(503, {"error": "Could not load the task database."})
-            return self.reply(200, {"tasks": [public_task(t) for t in tasks],
+            return self.reply(200, {"tasks": [public_task(t) for t in tasks], "autoPayAvailable": self.server.auto_pay_available,
+                                    "background": self.server.background,
+                                    "schedulerOnline": bool(self.server.worker and self.server.worker.is_alive()),
+                                    "checkedAt": now.isoformat(),
                                     "today": now.date().isoformat(), "hour": now.hour})
         name = "index.html" if self.path == "/" else self.path[1:]
         if name in TYPES:
@@ -92,6 +133,10 @@ class Handler(BaseHTTPRequestHandler):
             data = json.loads(self.rfile.read(length))
             if not isinstance(data, dict) or not all(isinstance(v, str) for v in data.values()):
                 raise ValueError
+            if self.path == "/api/power":
+                self.server.power.set_manual(data["mode"], data.get("minutes", ""), data.get("target"))
+                self.server.power.tick(force=True)
+                return self.reply(200, self.server.power.snapshot())
             if self.path == "/api/tasks":
                 pattern = data.get("repeat", "never")
                 if pattern == "weekly":
@@ -107,9 +152,21 @@ class Handler(BaseHTTPRequestHandler):
                                  duration_minutes=int(data["minutes"]), when=data["when"],
                                  max_charge=data.get("maxCharge") or None,
                                  fold=data.get("fold") or None, now=datetime.now(timezone.utc))
-                self.server.store.add(task, prevent_duplicate=True)
+                if data.get("keepAwake", "false") not in ("true", "false"):
+                    raise SchedulingError("Invalid Keep Awake selection.")
+                task = replace(task, keep_awake=data.get("keepAwake") == "true")
+                if data.get("mode", "dry_run") == "auto_pay":
+                    if not self.server.auto_pay_available:
+                        raise SchedulingError("Auto Pay worker unavailable.")
+                    if self.server.history.unresolved():
+                        raise SchedulingError("Check your unresolved Passport payment before scheduling.")
+                    task = approve_once(task)
+                elif data.get("mode", "dry_run") != "dry_run":
+                    raise SchedulingError("Unknown payment mode.")
+                self.server.power.schedule(task)
             elif self.path == "/api/cancel":
                 task = self.server.store.cancel(data["id"], stop_series=data.get("scope") == "series")
+                self.server.power.tick(force=True)
             else:
                 return self.reply(404, {})
         except SchedulingError as error:
@@ -121,11 +178,13 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(200, public_task(task))
 
 
-def main():
+def main(*, background=False):
     url = f"http://{HOST}:{PORT}/"
     try:
-        server = Dashboard()
+        server = Dashboard(enable_payments=True)
     except OSError:
+        if background:
+            return 1
         try:
             with urlopen(url, timeout=2) as response:
                 if b"<title>Parking Scheduler</title>" in response.read(1024):
@@ -137,10 +196,21 @@ def main():
         return 1
     with server:
         print(f"Parking Scheduler is running at {url}", flush=True)
-        print("Keep this window open. Press Control-C to close the dashboard.")
-        webbrowser.open(url)
+        server.background = background
+        if not background:
+            print("Keep this window open. Press Control-C to close the dashboard.")
+        stop = Event()
+        worker = Thread(target=serve_payments, args=(server.store, stop), daemon=True)
+        server.worker = worker
+        server.power.tick(force=True)
+        worker.start()
+        if not background:
+            webbrowser.open(url)
         try:
             server.serve_forever()
         except KeyboardInterrupt:
             pass
+        finally:
+            stop.set()
+            worker.join(timeout=5)
     return 0

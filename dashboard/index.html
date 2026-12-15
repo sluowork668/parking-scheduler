@@ -27,12 +27,48 @@
         <h1>Dashboard</h1>
         <span id="today"></span>
       </div>
+      <section class="system card" aria-labelledby="statusTitle">
+        <div class="status-heading">
+          <h2 id="statusTitle">System Status</h2>
+          <span id="checkedAt">Checking…</span>
+        </div>
+        <div class="checks" role="status">
+          <span id="schedulerStatus">Checking scheduler</span>
+          <span id="autoStatus">Checking Auto Pay</span>
+          <span id="macStatus" title="A snapshot of this Mac at the last refresh. Keep it awake until execution.">Checking Mac</span>
+          <span id="networkStatus" title="Browser network status. Passport availability is checked at execution.">Checking network</span>
+          <span id="ledgerStatus">Checking payments</span>
+        </div>
+        <div class="power-strip">
+          <div class="battery">
+            <span class="battery-icon" aria-hidden="true"><span id="batteryFill"></span></span>
+            <span id="batteryText">Checking battery…</span>
+          </div>
+          <button type="button" id="powerOpen" aria-haspopup="dialog" disabled>
+            <svg aria-hidden="true" viewBox="0 0 24 24">
+              <path d="M3 8h14v6a5 5 0 0 1-5 5H8a5 5 0 0 1-5-5ZM17 9h2a3 3 0 0 1 0 6h-2M6 2v2m4-2v2m4-2v2M2 22h17"/>
+            </svg>
+            Keep Mac Awake <span id="powerState">Off</span>
+          </button>
+          <span id="powerSummary"></span>
+        </div>
+        <p id="powerWarning" role="status" hidden></p>
+        <img alt="" src="street.svg" />
+      </section>
       <section class="stats" aria-label="Task statistics">
         <div class="card metric">
           <span>Total Tasks</span>
           <strong id="totalCount">—</strong>
           <svg aria-hidden="true" viewBox="0 0 24 24">
             <path d="M9 6h11M9 12h11M9 18h11M4 6h.5M4 12h.5M4 18h.5" />
+          </svg>
+        </div>
+        <div class="card metric">
+          <span>Upcoming</span>
+          <strong id="upcomingCount">—</strong>
+          <svg aria-hidden="true" viewBox="0 0 24 24">
+            <rect x="3" y="5" width="18" height="16" rx="3" />
+            <path d="M7 3v4m10-4v4M3 10h18m-13 5h2" />
           </svg>
         </div>
         <div class="card metric">
@@ -44,24 +80,26 @@
           </svg>
         </div>
         <div class="card metric">
-          <span>Dry Run Success Rate</span>
+          <span>Auto Pay Success Rate</span>
           <strong id="successRate">—</strong>
           <svg aria-hidden="true" viewBox="0 0 24 24">
             <path d="M4 20v-6m5 6V9m5 11v-8m5 8V4" />
           </svg>
         </div>
         <div class="card metric">
-          <span>Upcoming</span>
-          <strong id="upcomingCount">—</strong>
-          <svg aria-hidden="true" viewBox="0 0 24 24">
-            <rect x="3" y="5" width="18" height="16" rx="3" />
-            <path d="M7 3v4m10-4v4M3 10h18m-13 5h2" />
-          </svg>
+          <span>Total Spent</span>
+          <strong id="totalSpent">—</strong>
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2v20m5-15c-2-4-10-3-10 1s10 3 10 8-9 5-11 1"/></svg>
+        </div>
+        <div class="card metric">
+          <span>This Month</span>
+          <strong id="monthSpent">—</strong>
+          <svg aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M3 10h18m-13 5h8"/></svg>
         </div>
       </section>
       <div class="layout">
         <section class="card setup">
-          <h2>New task</h2>
+          <h2>Schedule Parking</h2>
           <form id="form">
             <label
               >Parking zone<input
@@ -92,7 +130,7 @@
                 >Start time<input name="time" id="time" type="time" required value="08:00"
               /></label>
             </div>
-            <small>Eastern time · America/New_York</small>
+            <small><strong id="dateHint"></strong>Eastern time · America/New_York</small>
             <label id="foldLabel" hidden
               >Repeated hour<select id="fold">
                 <option value="">Choose occurrence</option>
@@ -112,8 +150,14 @@
                 >Minutes<input id="minutes" type="number" min="1" step="1" value="120" required
               /></label>
             </fieldset>
-            <label
-              >Repeat
+            <div class="pair preferences">
+              <label>Payment Mode
+                <select id="paymentMode" aria-describedby="modeHint" disabled>
+                  <option value="auto_pay">Auto Pay</option>
+                  <option value="dry_run">Dry Run</option>
+                </select>
+              </label>
+              <label>Repeat
               <select id="repeat">
                 <option value="never">Never</option>
                 <option value="daily">Every day</option>
@@ -123,6 +167,8 @@
                 <option value="custom">Custom</option>
               </select></label
             >
+            </div>
+            <small id="modeHint"></small>
             <fieldset id="week" hidden>
               <legend>Repeat on</legend>
               <div id="days"></div>
@@ -138,24 +184,21 @@
                   maxlength="15"
                   placeholder="Optional, e.g. 12.50"
               /></label>
-              <small
+              <small id="limitHint"
                 >Per occurrence, including fees. Dry runs save the limit without checking prices.
                 Payments are disabled.</small
               >
             </details>
+            <label class="awake-option">
+              <input type="checkbox" id="keepAwake" autocomplete="off" />
+              <span>Keep Mac awake until this task finishes</span>
+            </label>
+            <small id="awakeNote" hidden>Starts now. Keep the lid open and the dashboard server running. Applies to this occurrence only.</small>
             <p role="alert" id="error" hidden></p>
-            <button class="primary" id="save"><span>+</span> Schedule dry run</button>
+            <button class="primary" id="save" disabled>Connecting…</button>
           </form>
         </section>
         <div class="right">
-          <section class="hero">
-            <div>
-              <div class="mode">DRY RUN MODE</div>
-              <h2>Plan ahead</h2>
-              <p>Simulate a task on this Mac. No parking session or payment will start.</p>
-            </div>
-            <img alt="" src="street.svg" />
-          </section>
           <section class="card activity">
             <div class="line">
               <h2>Tasks</h2>
@@ -170,9 +213,52 @@
             </nav>
             <div id="tasks">Loading…</div>
           </section>
+          <section class="card activity payments" aria-labelledby="paymentTitle">
+            <div class="line">
+              <h2 id="paymentTitle">Payment History</h2>
+              <div class="paid-total">
+                <small>Total paid</small><strong id="paidTotal">—</strong>
+              </div>
+            </div>
+            <div class="payment-tabs" role="group" aria-label="Payment records">
+              <button data-view="payments" aria-pressed="true">Payments</button>
+              <button data-view="simulations" aria-pressed="false">
+                Simulations <span id="simulationCount"></span>
+              </button>
+            </div>
+            <div id="paymentRows" aria-live="polite">Loading…</div>
+            <p id="paymentHint"></p>
+          </section>
         </div>
       </div>
     </main>
+    <dialog id="powerDialog" aria-labelledby="powerTitle">
+      <div class="line">
+        <h2 id="powerTitle">Keep Mac Awake</h2>
+        <button type="button" id="powerClose" aria-label="Close power settings">×</button>
+      </div>
+      <p id="powerDetails"></p>
+      <form id="powerForm">
+        <label>Duration
+          <select id="powerMode">
+            <option value="next">Until Next Scheduled Task</option>
+            <option value="custom">Custom</option>
+            <option value="manual">Until Manually Stopped</option>
+          </select>
+        </label>
+        <div class="pair" id="powerCustom" hidden>
+          <label>Hours<input type="number" id="powerHours" min="0" max="16666" step="1" value="1" required /></label>
+          <label>Minutes<input type="number" id="powerMinutes" min="0" max="59" step="1" value="0" required /></label>
+        </div>
+        <small id="powerHint"></small>
+        <small>Keep the lid open and the local server running. Locking the screen or closing this tab is fine.</small>
+        <p role="alert" id="powerError" hidden></p>
+        <div class="actions">
+          <button type="button" id="powerStop" hidden>Stop manual hold</button>
+          <button class="primary" id="powerStart">Start Keep Awake</button>
+        </div>
+      </form>
+    </dialog>
     <dialog id="detail" aria-labelledby="title">
       <div class="line">
         <h2 id="title">Task details</h2>
@@ -183,7 +269,7 @@
       <section class="safety-status" aria-labelledby="safetyTitle">
         <div class="line">
           <h3 id="safetyTitle">Payment Safety</h3>
-          <span>Payment disabled</span>
+          <span id="safetyMode">Payment disabled</span>
         </div>
         <p id="safetyText"></p>
       </section>

@@ -177,6 +177,8 @@ def run_preparation(page, task: parking.ParkingTask, max_charge_cents: int | Non
     if outcome is parking.PreparationOutcome.PAYMENT_NOT_REQUIRED:
         record(Step.NO_PAYMENT)
         return PreparationReport(True, PAYMENT_NOT_REQUIRED, parking.NO_PAYMENT_MESSAGE)
+    if outcome.restriction:
+        return _failed(outcome.value, outcome.restriction.value + ".")
     if outcome is not parking.PreparationOutcome.DURATION_SCREEN:
         return _classify_failure(page)
     return _validate_checkout(page, task, max_charge_cents)

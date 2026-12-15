@@ -19,6 +19,19 @@ INTERRUPTED_NOTE = (
 )
 
 
+class PaymentBlocked(Exception):
+    """The live worker stopped before any possible payment dispatch."""
+
+
+class ParkingDenied(PaymentBlocked):
+    """Only fixed refusal labels may reach the scheduler."""
+
+    def __init__(self, reason: Step):
+        if reason not in (Step.PARKING_NOT_ALLOWED, Step.DAILY_LIMIT_REACHED):
+            raise ValueError("Invalid parking restriction")
+        super().__init__(f"{reason.name}: {reason.value}. No payment submitted.")
+
+
 class TaskExecutor(Protocol):
     """One way to carry out a saved task."""
 
@@ -107,6 +120,8 @@ def format_execution_log(
 ) -> str:
     """Build one execution record. The vehicle is masked when it looks sensitive."""
     title = "Browser preparation" if task.executor == "browser" else "Dry run"
+    if task.executor == "auto_pay":
+        title = "Auto Pay"
     lines = [
         title,
         f"  Task id: {task.id}",

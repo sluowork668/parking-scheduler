@@ -336,6 +336,20 @@ def test_listed_zone_match_rejects_a_longer_number(page) -> None:
     assert_payment_controls_untouched(counts)
 
 
+def test_vehicle_nickname_must_be_exact_and_unique(page) -> None:
+    open_app(page)
+    page.evaluate("show('vehicleManagement')")
+    labels = page.locator(".vehicleDescription")
+    labels.first.evaluate("el => el.textContent = 'TEST01 (MA) - Blue Car'")
+    assert not parking._select_vehicle(page, "Blue")
+    labels.nth(1).evaluate("el => el.textContent = 'TEST02 (MA) - Blue Car'")
+    assert not parking._select_vehicle(page, "Blue Car")
+    assert click_counts(page)["vehicle"] == 0
+    labels.nth(1).evaluate("el => el.textContent = 'TEST02 (MA) - Blue Car 2'")
+    assert parking._select_vehicle(page, "Blue Car")
+    assert page.evaluate("window.lastVehicle") == "TEST01 (MA) - Blue Car"
+
+
 def test_partial_vehicle_label_is_not_selected(page, capsys) -> None:
     open_app(page)
 
@@ -361,6 +375,17 @@ def test_length_of_stay_choices_are_not_clicked(page, capsys) -> None:
     output = capsys.readouterr().out
     assert "No length-of-stay choice was clicked." in output
     assert "is listed and was not selected" in output
+
+
+def test_registration_reminder_requires_known_text_and_controls() -> None:
+    message = dict(title="General Message", body=parking.REGISTRATION_REMINDER,
+                   buttons=["Continue", "Cancel"])
+    assert parking._details_match_plate_reminder(message)
+    assert not parking._details_match_plate_reminder(dict(message, buttons=["Pay", "Cancel"]))
+    for suffix in (" Start parking.", " Authorize this charge.", " Pay now."):
+        assert not parking._details_match_plate_reminder(
+            dict(message, body=message["body"] + suffix)
+        )
 
 
 def test_reminder_links_are_continued_once(page, capsys) -> None:
@@ -482,6 +507,8 @@ def test_payment_controls_are_refused(page) -> None:
         <button id="purchase">Purchase</button>
         <button id="method">Payment</button>
         <button id="card">Add Card</button>
+        <button id="yes">Yes</button>
+        <button id="confirm">Confirm</button>
         <button id="safe">Continue</button>
         <script>
           window.hits = [];
@@ -496,6 +523,8 @@ def test_payment_controls_are_refused(page) -> None:
     assert parking._click(page.locator("#purchase"), "no") is False
     assert parking._click(page.locator("#method"), "no") is False
     assert parking._click(page.locator("#card"), "no") is False
+    assert not parking._click(page.locator("#yes"), "")
+    assert not parking._click(page.locator("#confirm"), "")
     assert page.evaluate("() => window.hits") == []
     assert parking._click(page.locator("#safe"), "yes") is True
     assert page.evaluate("() => window.hits") == ["safe"]

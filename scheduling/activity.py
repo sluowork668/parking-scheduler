@@ -20,6 +20,13 @@ class Step(Enum):
     VEHICLE = "Saved vehicle selected"
     DURATION = "Duration set"
     NO_PAYMENT = "Passport reported no payment required"
+    PARKING_NOT_ALLOWED = "Parking not allowed by Passport"
+    DAILY_LIMIT_REACHED = "Daily parking limit reached"
+    AUTHORIZED = "One-time Auto Pay authorized"
+    SUBMITTING = "Payment attempt reserved"
+    RECHECK = "Rechecking Active Session without resubmitting payment"
+    RECONCILED = "Payment confirmed from the original receipt"
+    RECEIPT = "Active session and transaction receipt verified"
     LIMIT_OK = "Displayed total checked against the charge limit"
     # Legacy event codes remain readable for existing databases.
     REVIEWED = "Manual review recorded. No payment authorized"
@@ -58,7 +65,7 @@ def timeline(task, events):
     if task.started_at:
         add(task.started_at, "Scheduler picked up task")
     for at, step in events:
-        if step != Step.REVIEWED:
+        if step not in (Step.REVIEWED, Step.RECONCILED):
             add(at, step.value, "muted" if task.status == "canceled" else "info")
     if task.status == "canceled" and not events:
         add(None, "Task canceled", "muted")
@@ -66,6 +73,8 @@ def timeline(task, events):
         if task.status == "failed":
             code = (task.execution_note or "").partition(":")[0]
             reasons = {
+                "PAYMENT_UNKNOWN": "Payment status unknown. Check Passport before retrying",
+                "PAYMENT_BLOCKED": "Auto Pay stopped before submission",
                 "DUPLICATE_TASK": "Overlapping browser task blocked",
                 "EXPIRED": "Task expired before execution",
                 "AUTH_REQUIRED": "Sign-in required",
@@ -76,11 +85,16 @@ def timeline(task, events):
                 "UNEXPECTED_LAYOUT": "Unexpected page or dialog",
                 "BROWSER_FAILURE": "Browser execution failed",
             }
+            if code in {"PARKING_NOT_ALLOWED", "DAILY_LIMIT_REACHED"}:
+                action = "Auto Pay" if task.executor == "auto_pay" else "Preparation"
+                reasons[code] = f"{action} stopped. No payment submitted"
             add(task.finished_at, reasons.get(code, "Task failed"), "failed")
+        elif any(step == Step.RECONCILED for _, step in events):
+            add(task.finished_at, "Initial receipt verification inconclusive", "muted")
         elif task.status == "succeeded":
             label = "Dry run completed" if task.executor == "dry_run" else "Task completed"
             add(task.finished_at, label, "success")
     for at, step in events:
-        if step == Step.REVIEWED:
+        if step in (Step.REVIEWED, Step.RECONCILED):
             add(at, step.value, "success")
     return entries

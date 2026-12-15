@@ -45,6 +45,10 @@ function element(tag, text, cls = '') {
 }
 
 function status(task) {
+  if (task.note?.startsWith('DAILY_LIMIT_REACHED:')) return 'Daily limit reached';
+  if (task.note?.startsWith('PARKING_NOT_ALLOWED:')) return 'Parking not allowed';
+  if (task.autoPay && task.note?.startsWith('PAYMENT_UNKNOWN:')) return 'Check Passport';
+  if (task.autoPay && task.note?.startsWith('PAID:')) return 'Paid';
   if (task.status === 'succeeded') {
     if (task.executor === 'dry_run') return 'Dry run';
     if (task.note?.startsWith('PAYMENT_NOT_REQUIRED:')) return 'No fee now';
@@ -69,7 +73,14 @@ function chosenDays() {
   );
 }
 
+function dateHint() {
+  const day = $('date').value;
+  const diff = (Date.parse(day) - Date.parse(serverState?.today)) / 86400000;
+  $('dateHint').textContent = diff === 0 ? 'Today · ' : diff === 1 ? 'Tomorrow · ' : '';
+}
+
 function preview() {
+  dateHint();
   const pattern = $('repeat').value;
   const start = new Date($('date').value + 'T12:00:00Z');
   const firstDay = (start.getUTCDay() + 6) % 7;
@@ -130,9 +141,11 @@ $('repeat').onchange = preview;
 
 function updateStats() {
   const completed = tasks.filter((t) => t.status === 'succeeded');
-  const successes = completed.filter((t) => t.executor === 'dry_run').length;
-  const failures = tasks.filter((t) => t.executor === 'dry_run' && t.status === 'failed').length;
-  const attempts = successes + failures;
+  const finished = tasks.filter((t) =>
+    t.autoPay && ['succeeded', 'failed'].includes(t.status)
+    && !t.note?.startsWith('PAYMENT_NOT_REQUIRED:'));
+  const successes = finished.filter((t) => t.status === 'succeeded' && t.note?.startsWith('PAID:')).length;
+  const attempts = finished.length;
   $('totalCount').textContent = tasks.length;
   $('completedCount').textContent = completed.length;
   $('upcomingCount').textContent = tasks.filter((t) => t.status === 'pending').length;
@@ -140,8 +153,8 @@ function updateStats() {
     ? (successes / attempts).toLocaleString('en-US', { style: 'percent', maximumFractionDigits: 1 })
     : '—';
   $('successRate').title = attempts
-    ? successes + ' of ' + attempts + ' finished dry runs succeeded'
-    : 'No finished dry runs yet';
+    ? successes + ' of ' + attempts + ' Auto Pay tasks paid (excludes free stays)'
+    : 'No finished Auto Pay tasks requiring payment';
 }
 
 function render() {
@@ -155,8 +168,11 @@ function render() {
     day.prepend(element('span', format(task, { month: 'short' }).toUpperCase()));
     const info = element('span', 'Zone ' + task.zone, 'info');
     info.append(
-      element('span', format(task, clock) + ' · ' + task.minutes + ' min · ' + task.vehicle),
+      element('span', format(task, clock) + ' · ' + task.minutes + ' min'),
+      element('span', task.vehicle),
     );
+    if (task.autoPay)
+      info.append(element('span', 'Auto Pay · ' + dollars(task.maxCharge) + ' max', 'recurrence'));
     if (task.repeatDays) info.append(element('span', rule(task.repeatDays), 'recurrence'));
     button.append(day, info, element('span', status(task), 'badge ' + task.status));
     button.onclick = () => show(task);
@@ -176,14 +192,156 @@ function render() {
     .forEach((b) => b.setAttribute('aria-pressed', b.dataset.filter === filter));
 }
 
+const usd = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
+const dollars = (cents) => usd.format(cents / 100);
+let paymentData,
+  paymentView = 'payments';
+const outcomes = {
+  paid: ['Paid', 'succeeded'],
+  not_charged: ['Not charged', ''],
+  success: ['Succeeded', 'succeeded'],
+  unknown: ['Unknown', 'uncertain'],
+  declined: ['Declined', 'failed'],
+  blocked: ['Blocked', ''],
+  failed: ['Failed', 'failed'],
+};
+
+function renderPayments() {
+  const list = $('paymentRows');
+  const simulated = paymentView === 'simulations';
+  document.querySelectorAll('[data-view]').forEach((button) => {
+    button.setAttribute('aria-pressed', button.dataset.view === paymentView);
+  });
+  if (!paymentData) {
+    $('paidTotal').textContent = '—';
+    $('simulationCount').textContent = '';
+    $('paymentHint').textContent = '';
+    list.textContent = 'Payment history unavailable. Refresh to try again.';
+    return;
+  }
+  $('paidTotal').textContent = dollars(paymentData.paidCents);
+  $('simulationCount').textContent = paymentData.simulations.length;
+  const records = paymentData[paymentView];
+  $('paymentHint').textContent = simulated
+    ? 'Offline simulations only. No money was charged.'
+    : records.some((item) => item.outcome === 'unknown')
+      ? 'Payment status unknown. Check Passport before another attempt. Only confirmed receipts count toward total paid.'
+      : 'Only confirmed receipts count toward total paid.';
+  if (!records.length) {
+    list.replaceChildren(
+      element('p', simulated ? 'No saved simulations yet.' : 'No confirmed payments yet.', 'empty'),
+    );
+    return;
+  }
+  const rows = records.map((item) => {
+    const row = element('details', '', 'payment-entry');
+    const summary = element('summary', '');
+    const zone = item.zone ? 'Zone ' + item.zone : 'Zone unavailable';
+    const info = element('span', '', 'info');
+    info.append(element('b', item.scenario ? zone + ' · ' + item.scenario : zone));
+    const when = item.recordedAt
+      ? format({ timezone: 'America/New_York' }, stamp, item.recordedAt)
+      : 'Time unavailable';
+    info.append(element('span', when));
+    const [label, cls] = outcomes[item.outcome] || outcomes.unknown;
+    summary.append(
+      info,
+      element('span', label, 'badge ' + cls),
+      element('strong', dollars(item.cents)),
+    );
+    const breakdown = element('div', '', 'breakdown');
+    const fields = [
+      ['Duration', item.minutes + ' min'],
+      ['Parking fee', item.parking == null ? '—' : dollars(item.parking)],
+      ['Convenience fee', item.convenience == null ? '—' : dollars(item.convenience)],
+      [item.outcome === 'paid' ? 'Total paid' : 'Quoted total', dollars(item.cents)],
+    ];
+    if (simulated || item.maxCharge != null)
+      fields.push(['Maximum charge', item.maxCharge == null ? 'Not set' : dollars(item.maxCharge)]);
+    for (const [key, value] of fields) {
+      const line = element('div', '', 'line');
+      line.append(element('span', key), element('strong', value));
+      breakdown.append(line);
+    }
+    if (item.outcome === 'unknown')
+      breakdown.append(element('p', 'No conclusive result. Automatic retry is blocked.'));
+    row.append(summary, breakdown);
+    return row;
+  });
+  list.replaceChildren(...rows);
+}
+
+let serverState, submitting = false;
+const monthKey = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'America/New_York', year: 'numeric', month: '2-digit',
+});
+
+function updateSpending() {
+  $('totalSpent').textContent = paymentData ? dollars(paymentData.paidCents) : '—';
+  if (!serverState || !paymentData) {
+    $('monthSpent').textContent = '—';
+    return;
+  }
+  const month = monthKey.format(new Date(serverState.checkedAt));
+  const cents = paymentData.payments
+    .filter((p) => p.outcome === 'paid' && monthKey.format(new Date(p.recordedAt)) === month)
+    .reduce((sum, p) => sum + p.cents, 0);
+  $('monthSpent').textContent = dollars(cents);
+}
+
+function updateStatus() {
+  function showCheck(id, ok, label) {
+    $(id).textContent = label;
+    $(id).className = ok ? 'ready' : 'attention';
+  }
+  const online = serverState?.schedulerOnline;
+  const unresolved = paymentData?.payments.some((p) => p.outcome === 'unknown');
+  const available = serverState?.autoPayAvailable && paymentData && !unresolved;
+  $('checkedAt').textContent = serverState
+    ? 'Updated ' + new Date(serverState.checkedAt).toLocaleTimeString('en-US', {
+        timeZone: 'America/New_York', hour: 'numeric', minute: '2-digit', second: '2-digit' }) + ' ET'
+    : 'Disconnected';
+  showCheck('schedulerStatus', online, online ? 'Scheduler online' : 'Scheduler unavailable');
+  showCheck('autoStatus', available, available ? 'Auto Pay available' : 'Auto Pay unavailable');
+  showCheck('macStatus', serverState, serverState ? 'Mac awake' : 'Mac status unknown');
+  showCheck('networkStatus', navigator.onLine, navigator.onLine ? 'Network online' : 'Network offline');
+  showCheck('ledgerStatus', paymentData && !unresolved,
+    !paymentData ? 'Payments unavailable' : unresolved ? 'Check Passport' : 'No unresolved payments');
+  $('paymentMode').disabled = submitting || !serverState;
+  $('paymentMode').options[0].disabled = !available;
+  $('save').disabled = submitting || !serverState || (autoPay && !available);
+  $('save').textContent = !autoPay ? '+ Schedule dry run' : available
+    ? 'Review Auto Pay task' : unresolved ? 'Check Passport before scheduling' : 'Auto Pay unavailable';
+}
+window.addEventListener('online', updateStatus);
+window.addEventListener('offline', updateStatus);
+
+document.querySelectorAll('[data-view]').forEach((button) => {
+  button.onclick = () => {
+    paymentView = button.dataset.view;
+    renderPayments();
+  };
+});
+
 async function load(manual = false) {
   const current = ++version;
   try {
-    const data = await api('tasks');
+    const [data, payments] = await Promise.all([
+      api('tasks'), api('payment-history').catch(() => null),
+    ]);
     if (current !== version) return;
-    $('connection').textContent = 'Local dashboard';
+    $('connection').textContent = data.background ? 'Background service' : 'Local dashboard';
     document.querySelector('.local').classList.remove('offline');
+    serverState = data;
+    if (JSON.stringify(paymentData) !== JSON.stringify(payments)) {
+      paymentData = payments;
+      renderPayments();
+    }
+    updateSpending();
+    if (!initialized) setMode(data.autoPayAvailable);
+    updateStatus();
     $('date').min = data.today;
+    dateHint();
     const date = new Date(data.today + 'T12:00:00Z');
     $('today').textContent = date.toLocaleDateString('en-US', {
       dateStyle: 'full',
@@ -210,8 +368,15 @@ async function load(manual = false) {
       }
     }
     initialized = true;
+    refreshPower();
     if (manual) toast('Tasks refreshed.');
   } catch {
+    if (current !== version) return;
+    serverState = paymentData = null;
+    displayPower(null);
+    renderPayments();
+    updateSpending();
+    updateStatus();
     $('connection').textContent = 'Disconnected';
     document.querySelector('.local').classList.add('offline');
     if (manual || !initialized) toast('Cannot load tasks. Check the local server.');
@@ -263,7 +428,20 @@ setInterval(() => {
 }, 3000);
 
 function safetyText(task) {
+  if (task.note?.startsWith('DAILY_LIMIT_REACHED:'))
+    return 'Passport reports that today’s parking limit has been reached. No payment submitted.';
+  if (task.note?.startsWith('PARKING_NOT_ALLOWED:'))
+    return 'Check parking restrictions in Passport. No payment submitted.';
   if (task.status === 'canceled') return 'Canceled before execution. No price check was performed.';
+  if (task.autoPay) {
+    if (task.note?.startsWith('PAID:')) return 'Active session and receipt verified.';
+    if (task.note?.startsWith('PAYMENT_UNKNOWN:'))
+      return 'Check Passport before any other attempt. No automatic retry.';
+    if (task.status === 'failed') return 'Stopped before payment.';
+    if (task.note?.startsWith('PAYMENT_NOT_REQUIRED:'))
+      return 'No payment required. No session started.';
+    return 'One real payment authorized up to ' + dollars(task.maxCharge) + ' including fees.';
+  }
   if (task.executor === 'dry_run' || !task.executor)
     return 'Simulation only. No live price or active session check.';
   if (task.status === 'running') return 'Checking Passport. The agent will stop before payment.';
@@ -280,8 +458,9 @@ function show(task) {
     detail.scrollTop = 0;
   }
   selected = task;
-  $('logMode').textContent =
-    task.executor === 'dry_run'
+  $('logMode').textContent = task.autoPay
+    ? 'Auto Pay'
+    : task.executor === 'dry_run'
       ? 'Dry run'
       : task.executor === 'browser'
         ? 'Browser'
@@ -294,12 +473,14 @@ function show(task) {
     ['Scheduled', format(task, stamp)],
     ['Duration', task.minutes + ' min'],
   ];
+  if (task.keepAwake) fields.push(['Keep Mac Awake', 'Requested for this occurrence']);
   if (task.repeatDays) fields.push(['Repeat', rule(task.repeatDays)]);
   if (task.started) fields.push(['Started', format(task, stamp, task.started)]);
   fields.push([
     'Maximum charge',
     task.maxCharge == null ? 'Not set' : '$' + (task.maxCharge / 100).toFixed(2),
   ]);
+  $('safetyMode').textContent = task.autoPay ? 'Auto Pay' : 'Payment disabled';
   $('safetyText').textContent = safetyText(task);
   detail
     .querySelector('dl')
@@ -307,8 +488,9 @@ function show(task) {
   $('note').textContent =
     task.note ||
     {
-      pending:
-        'The local scheduler runs a simulation. It will not start parking or make a payment.',
+      pending: task.autoPay
+        ? 'Keep the dashboard server running and the Mac awake. You can close the browser tab.'
+        : 'The local scheduler runs a simulation. It will not start parking or make a payment.',
       running: 'This task is in progress.',
       canceled: 'This task was canceled before it ran.',
     }[task.status] ||
@@ -370,6 +552,8 @@ function duration(value) {
 }
 $('reuse').onclick = () => {
   detail.close();
+  setMode(false);
+  resetAwake();
   $('zone').value = selected.zone;
   $('vehicle').value = selected.vehicle;
   duration(String(selected.minutes));
@@ -396,14 +580,38 @@ for (const id of ['date', 'time'])
     $('foldLabel').hidden = true;
     $('fold').value = '';
   };
+let autoPay = false;
+function setMode(enabled) {
+  autoPay = enabled;
+  $('paymentMode').value = enabled ? 'auto_pay' : 'dry_run';
+  $('maxCharge').required = enabled;
+  $('maxCharge').placeholder = enabled ? 'Required, e.g. 5.00' : 'Optional, e.g. 12.50';
+  $('repeat').disabled = enabled;
+  if (enabled) {
+    $('repeat').value = 'never';
+    preview();
+    form.querySelector('.safety').open = true;
+  }
+  $('modeHint').textContent = enabled
+    ? 'One-time payment. Choose Dry Run to repeat a task.'
+    : 'Simulation only. No parking session or payment.';
+  $('limitHint').textContent = enabled
+    ? 'Includes all fees. Authorize once on this Mac. No second prompt at the scheduled time.'
+    : 'Optional per task. Dry runs skip price checks.';
+  updateStatus();
+}
+$('paymentMode').onchange = () => setMode($('paymentMode').value === 'auto_pay');
 form.onsubmit = async (e) => {
   e.preventDefault();
   if ($('save').disabled) return;
-  $('save').disabled = true;
+  submitting = true;
+  updateStatus();
   $('error').hidden = true;
   try {
     const maxCharge = $('maxCharge').value.trim();
     const created = await api('tasks', {
+      keepAwake: String($('keepAwake').checked),
+      mode: autoPay ? 'auto_pay' : 'dry_run',
       maxCharge,
       repeat: $('repeat').value,
       days: chosenDays(),
@@ -414,10 +622,13 @@ form.onsubmit = async (e) => {
       fold: $('fold').value,
     });
     filter = 'upcoming';
+    resetAwake();
     toast(
-      created.repeatDays
-        ? 'Series scheduled. First run: ' + format(created, stamp)
-        : 'Dry run scheduled.',
+      created.autoPay
+        ? 'One-time Auto Pay scheduled.'
+        : created.repeatDays
+          ? 'Series scheduled. First run: ' + format(created, stamp)
+          : 'Dry run scheduled.',
     );
     await load();
     render();
@@ -434,7 +645,8 @@ form.onsubmit = async (e) => {
     $('error').hidden = false;
     if (repeated) $('foldLabel').hidden = false;
   } finally {
-    $('save').disabled = false;
+    submitting = false;
+    updateStatus();
   }
 };
 function chargeSummary() {
@@ -445,6 +657,115 @@ function chargeSummary() {
     : 'Payment Safety';
 }
 $('maxCharge').oninput = chargeSummary;
+let power, powerVersion = 0, powerBusy = false;
+const powerDialog = $('powerDialog');
+function resetAwake() {
+  $('keepAwake').checked = false;
+  $('awakeNote').hidden = true;
+}
+$('keepAwake').onchange = () => { $('awakeNote').hidden = !$('keepAwake').checked; };
+
+function powerHint() {
+  const mode = $('powerMode').value;
+  const next = tasks.find(t => t.status === 'pending');
+  $('powerCustom').hidden = mode !== 'custom';
+  $('powerHours').disabled = $('powerMinutes').disabled = mode !== 'custom';
+  $('powerHint').textContent = mode === 'next'
+    ? next ? 'Until Zone ' + next.zone + ' finishes or is canceled · ' + format(next, stamp)
+      : 'No upcoming tasks. Schedule one first or choose another duration.'
+    : mode === 'custom' ? 'Starts now and stops when the timer ends.'
+    : 'Stays on until you stop it or quit the local server.';
+  $('powerStart').disabled = powerBusy || !power || (mode === 'next' && !next);
+  $('powerStop').disabled = powerBusy || !power;
+}
+
+function displayPower(data) {
+  power = data;
+  const pct = data?.battery.percent;
+  const source = data?.battery.source;
+  const low = source === 'Battery Power' && pct != null && pct <= 20;
+  $('batteryText').textContent = [pct != null ? pct + '%' : '', source].filter(Boolean).join(' · ') || 'Battery unavailable';
+  $('batteryFill').style.width = (pct ?? 0) + '%';
+  document.querySelector('.battery').classList.toggle('low', low);
+  $('powerOpen').disabled = !data;
+  $('powerState').textContent = !data ? 'Unknown' : data.active ? 'On' : 'Off';
+  $('powerState').classList.toggle('on', Boolean(data?.active));
+  const reasons = [];
+  if (data?.mode === 'custom') {
+    const minutes = Math.ceil(data.seconds / 60);
+    const hours = Math.floor(minutes / 60);
+    reasons.push(minutes > 0 ? (hours ? hours + 'h ' : '') + minutes % 60 + 'm left' : 'Ending…');
+  }
+  if (data?.mode === 'manual') reasons.push('Until manually stopped');
+  if (data?.mode === 'next') {
+    const target = tasks.find(t => t.id === data.target);
+    reasons.push(target ? 'Until Zone ' + target.zone + ' finishes' : 'Until next task finishes');
+  }
+  if (data?.automatic) reasons.push('Automatic for ' + data.automatic + (data.automatic === 1 ? ' task' : ' tasks'));
+  $('powerSummary').textContent = reasons.join(' · ');
+  $('powerDetails').textContent = !data ? 'Power settings unavailable.' :
+    (data.active ? 'On · ' + reasons.join(' · ') : 'Off · Your Mac can sleep when idle.') +
+    (data.automatic ? ' Task requests stay active independently until completion or cancellation.' : '');
+  const warnings = [];
+  if (low) warnings.push('Low battery. Connect power to prevent interruptions.');
+  if (data?.error) warnings.push(data.error);
+  if (!data && serverState) warnings.push('Power monitoring unavailable. Check your Mac before leaving it idle.');
+  $('powerWarning').hidden = !warnings.length;
+  $('powerWarning').textContent = warnings.join(' ');
+  $('powerStop').hidden = !data?.mode;
+  $('powerStart').textContent = data?.mode ? 'Update duration' : 'Start Keep Awake';
+  powerHint();
+}
+
+async function refreshPower() {
+  if (powerBusy) return;
+  const request = ++powerVersion;
+  const data = await api('power').catch(() => null);
+  if (request === powerVersion) displayPower(data);
+}
+$('powerOpen').onclick = () => {
+  $('powerMode').value = power.mode || (tasks.some(t => t.status === 'pending') ? 'next' : 'custom');
+  if (power.mode === 'custom') {
+    const minutes = Math.max(1, Math.ceil(power.seconds / 60));
+    $('powerHours').value = Math.floor(minutes / 60);
+    $('powerMinutes').value = minutes % 60;
+  }
+  $('powerError').hidden = true;
+  powerHint();
+  powerDialog.showModal();
+};
+$('powerMode').onchange = powerHint;
+$('powerClose').onclick = () => powerDialog.close();
+async function changePower(mode) {
+  if (powerBusy) return;
+  ++powerVersion;
+  powerBusy = true;
+  powerHint();
+  try {
+    const minutes = Number($('powerHours').value) * 60 + Number($('powerMinutes').value);
+    const target = tasks.find(t => t.status === 'pending')?.id || '';
+    const data = await api('power', {mode, target, minutes: String(minutes)});
+    displayPower(data);
+    powerDialog.close();
+    toast(mode === 'off' ? (data.active ? 'Manual mode stopped. Task protection remains on.' : 'Keep Mac Awake stopped.')
+      : 'Keep Mac Awake updated.');
+  } catch (error) {
+    $('powerError').textContent = error.message;
+    $('powerError').hidden = false;
+  } finally {
+    powerBusy = false;
+    powerHint();
+  }
+}
+$('powerForm').onsubmit = (event) => {
+  event.preventDefault();
+  if (!$('powerStart').disabled) changePower($('powerMode').value);
+};
+$('powerStop').onclick = () => changePower('off');
+setInterval(() => {
+  if (!document.hidden && power?.active) refreshPower();
+}, 3000);
+
 $('refresh').onclick = () => load(true);
 load();
 setInterval(() => {
