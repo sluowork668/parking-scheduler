@@ -15,7 +15,7 @@ CONFIG = DEFAULT_DATABASE.parent / "mobile.json"
 PORT = 8766
 WRITES = {"/api/mobile/passkey", "/api/mobile/review", "/api/mobile/finish",
           "/api/tasks", "/api/cancel", "/api/power"}
-READS = {"/", "/index.html", "/app.css", "/app.js", "/street.svg",
+READS = {"/", "/index.html", "/app.css", "/app.js", "/street.svg", "/apple-touch-icon.png",
          "/analytics.html", "/analytics.css", "/analytics.js",
          "/api/tasks", "/api/payment-history", "/api/power", "/api/analytics"}
 

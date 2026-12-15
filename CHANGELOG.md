@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Added an iOS Home Screen icon matching the Mac desktop car icon for both Dashboard and Analytics.
+
 ## v0.5.0 — Mobile Remote Control & Passkey Authorization
 
 Released December 15, 2026

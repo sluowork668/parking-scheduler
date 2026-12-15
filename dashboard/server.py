@@ -25,7 +25,7 @@ from scheduling.store import DEFAULT_DATABASE, TaskNotFound, TaskStore
 ASSETS = Path(__file__).parent
 TYPES = {"analytics.html": "text/html", "analytics.css": "text/css", "analytics.js": "text/javascript",
          "index.html": "text/html", "app.css": "text/css", "app.js": "text/javascript",
-         "street.svg": "image/svg+xml"}
+         "street.svg": "image/svg+xml", "apple-touch-icon.png": "image/png"}
 HOST = "127.0.0.1"
 PORT = 8765
 SERVICE_LABEL = "com.parking-scheduler.dashboard"

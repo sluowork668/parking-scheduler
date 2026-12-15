@@ -51,6 +51,11 @@ def request(phone, path, body=None, login=LOGIN, origin=ORIGIN, host=HOST):
 
 def test_phone_boundaries(phone):
     assert phone.listener.server_address[0] == '127.0.0.1'
+    for page in ("/", "/analytics.html"):
+        assert b'rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png"' in request(phone, page)[2]
+    status, mime, icon = request(phone, "/apple-touch-icon.png")
+    assert status == 200 and mime.startswith("image/png")
+    assert icon.startswith(b"\x89PNG\r\n\x1a\n") and icon[16:24] == (180).to_bytes(4, "big") * 2
     for options in [dict(login=None), dict(login='other'), dict(host='evil.example'),
                     dict(origin='https://evil.example')]:
         assert request(phone, '/api/tasks', **options)[0] == 403
