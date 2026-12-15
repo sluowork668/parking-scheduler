@@ -1,9 +1,14 @@
 # Changelog
 
-## Unreleased
+## v0.5.0 — Mobile Remote Control & Passkey Authorization
+
+Released December 15, 2026
 
 - Added a receipt-based Active Parking countdown and phone navigation shortcuts.
 - Added an optional private phone bridge with an explicit login allowlist. One-time Auto Pay can be authorized on the phone with a passkey. Setup and testing do not schedule a task.
+- Added remote scheduling, cancellation, battery monitoring and Keep Mac Awake controls through Tailscale Serve.
+
+All 304 offline tests passed. An iPhone successfully authorized a task that was canceled before execution. End-to-end payment execution from a mobile-authorized task is pending live validation.
 
 ## v0.4.0 — Parking Analytics & History Import
 
