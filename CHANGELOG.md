@@ -1,8 +1,8 @@
 # Changelog
 
-## Unreleased
+## v0.3.0 — Automated Parking & Payment
 
-### 2026-12-14
+Released December 14, 2026
 
 - Added one-time Auto Pay with a macOS authorization dialog, a fee-inclusive spending limit and a local payment ledger. An unresolved attempt blocks another payment until reconciled.
 - Added read-only receipt rechecks and support for directions in parentheses before a zone number. Reconciled tasks retain the initial verification result in their timeline.
