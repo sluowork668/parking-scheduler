@@ -277,7 +277,61 @@ const monthKey = new Intl.DateTimeFormat('en-US', {
   timeZone: 'America/New_York', year: 'numeric', month: '2-digit',
 });
 
+let receiptClock = 0, timers = [];
+const stayTime = new Intl.DateTimeFormat('en-US', {
+  timeZone:'America/New_York', month:'short', day:'numeric', ...clock,
+});
+
+function tickStays() {
+  const now = receiptClock + performance.now();
+  for (const {end, duration, remaining, progress} of timers) {
+    const seconds = Math.ceil((end-now)/1000);
+    if (seconds <= 0) return showStays(now);
+    const pad = n => String(n).padStart(2,'0');
+    remaining.textContent = [Math.floor(seconds/3600), Math.floor(seconds/60)%60, seconds%60]
+      .map(pad).join(':')+' left';
+    remaining.classList.toggle('ending', seconds <= 600);
+    progress.value = Math.max(0, end-now)/duration;
+  }
+}
+
+function showStays(now) {
+  timers = [];
+  $('stays').replaceChildren();
+  const state = $('activeStatus');
+  if (!paymentData || !Number.isFinite(now)) {
+    state.textContent = 'Status unavailable · Check Passport';
+    return;
+  }
+  for (const row of paymentData.payments) {
+    if (row.outcome !== 'paid' || (row.imported && !row.synced)) continue;
+    // Passport displays start and end times to the minute.
+    const start = Math.floor(Date.parse(row.recordedAt)/60000)*60000;
+    const duration = row.minutes*60000, end = start+duration;
+    if (!(start <= now && now < end)) continue;
+    const stay = element('div','','stay');
+    const head = element('div','','status-heading');
+    const remaining = element('strong','','remaining');
+    const progress = element('progress','');
+    progress.setAttribute('aria-label','Time remaining for Zone '+row.zone);
+    head.append(element('strong','Zone '+row.zone+' · '+dollars(row.cents)),remaining);
+    stay.append(head, progress, element('small',stayTime.format(start)+' – '+stayTime.format(end)+
+      (row.synced ? ' · Synced history' : ' · Local receipt')));
+    $('stays').append(stay);
+    timers.push({end,duration,remaining,progress});
+  }
+  state.textContent = paymentData.payments.some(r=>r.outcome==='unknown')
+    ? 'Payment unresolved · Check Passport'
+    : timers.length ? 'Estimated from receipts · Check Passport for changes'
+    : 'No active stay in saved receipts';
+  if (timers.length) tickStays();
+}
+setInterval(() => { if (!document.hidden && timers.length) tickStays(); }, 1000);
+
 function updateSpending() {
+  const now = Date.parse(serverState?.checkedAt);
+  receiptClock = now-performance.now();
+  showStays(now);
   $('totalSpent').textContent = paymentData ? dollars(paymentData.paidCents) : '—';
   if (!serverState || !paymentData) {
     $('monthSpent').textContent = '—';
@@ -312,7 +366,7 @@ function updateStatus() {
   $('paymentMode').options[0].disabled = !available;
   $('save').disabled = submitting || !serverState || (autoPay && !available);
   $('save').textContent = !autoPay ? '+ Schedule dry run' : available
-    ? 'Review Auto Pay task' : unresolved ? 'Check Passport before scheduling' : 'Auto Pay unavailable';
+    ? submitting ? 'Reviewing…' : 'Review Auto Pay task' : unresolved ? 'Check Passport before scheduling' : 'Auto Pay unavailable';
 }
 window.addEventListener('online', updateStatus);
 window.addEventListener('offline', updateStatus);
@@ -331,15 +385,17 @@ async function load(manual = false) {
       api('tasks'), api('payment-history').catch(() => null),
     ]);
     if (current !== version) return;
-    $('connection').textContent = data.background ? 'Background service' : 'Local dashboard';
+    document.body.classList.toggle('remote', Boolean(data.remote));
+    $('connection').textContent = data.remote ? 'Private remote' : data.background ? 'Background service' : 'Local dashboard';
     document.querySelector('.local').classList.remove('offline');
     serverState = data;
+    $('passkeySetup').hidden = !data.remote;
     if (JSON.stringify(paymentData) !== JSON.stringify(payments)) {
       paymentData = payments;
       renderPayments();
     }
     updateSpending();
-    if (!initialized) setMode(data.autoPayAvailable);
+    if (!initialized) setMode(!data.remote && data.autoPayAvailable);
     updateStatus();
     $('date').min = data.today;
     dateHint();
@@ -594,14 +650,97 @@ function setMode(enabled) {
     form.querySelector('.safety').open = true;
   }
   $('modeHint').textContent = enabled
-    ? 'One-time payment. Choose Dry Run to repeat a task.'
+    ? serverState?.remote ? 'Review one payment and authorize on this device with a passkey.' : 'One-time payment. Choose Dry Run to repeat a task.'
     : 'Simulation only. No parking session or payment.';
   $('limitHint').textContent = enabled
-    ? 'Includes all fees. Authorize once on this Mac. No second prompt at the scheduled time.'
+    ? serverState?.remote ? 'Includes all fees. There is no second prompt at execution.'
+    : 'Includes all fees. Authorize once on the Mac. No second prompt at the scheduled time.'
     : 'Optional per task. Dry runs skip price checks.';
   updateStatus();
 }
 $('paymentMode').onchange = () => setMode($('paymentMode').value === 'auto_pay');
+function passkeyOptions(options) {
+  const bytes = value => Uint8Array.from(atob(value.replace(/-/g,'+').replace(/_/g,'/')), c=>c.charCodeAt(0));
+  options.challenge = bytes(options.challenge);
+  if (options.user) options.user.id = bytes(options.user.id);
+  for (const entry of options.allowCredentials || []) entry.id = bytes(entry.id);
+  return options;
+}
+
+function serializeKey(key) {
+  const encode = buf => btoa(String.fromCharCode(...new Uint8Array(buf)))
+    .replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+  const response = {};
+  for (const field of ['clientDataJSON','attestationObject','authenticatorData','signature','userHandle']) {
+    if (key.response[field]) response[field] = encode(key.response[field]);
+  }
+  return JSON.stringify({id:key.id, rawId:encode(key.rawId), type:key.type, response});
+}
+
+async function phoneReview(payload) {
+  if (!window.PublicKeyCredential || !navigator.credentials) {
+    throw new Error('Open the private HTTPS address in Safari to use a passkey.');
+  }
+  const review = await api(payload ? 'mobile/review' : 'mobile/passkey', payload || {});
+  const {register, task, options, token} = review;
+  const dialog = $('phoneReview');
+  const submit = $('phoneConfirm'), cancel = $('phoneCancel');
+  $('phoneTitle').textContent = register ? 'Set up a passkey' : task ? 'Confirm Auto Pay' : 'Test your passkey';
+  $('phoneTerms').hidden = !task;
+  $('phoneConsent').hidden = !task;
+  $('phoneAgree').checked = false;
+  if (task) {
+    const details = [
+      ['Zone',task.zone], ['Vehicle',task.vehicle], ['Start',format(task,stamp)],
+      ['Duration',task.minutes+' min'], ['Keep Mac Awake',task.keepAwake?'Yes':'No'],
+      ['Maximum with fees',dollars(task.maxCharge)+' USD'],
+    ];
+    $('phoneTerms').replaceChildren(...details.flatMap(([k,v])=>[element('dt',k), element('dd',v)]));
+  }
+  $('phoneText').textContent = register
+    ? 'Create a passkey for this private dashboard. This step cannot schedule parking or charge you.'
+    : task ? 'Authorize one real payment using the only saved Passport card at execution. The Mac will pay automatically without another prompt.'
+    : 'Verify your passkey without scheduling parking or making a payment.';
+  submit.textContent = register ? 'Create passkey' : task ? 'Authorize & Schedule' : 'Verify passkey';
+  submit.disabled = Boolean(task);
+  cancel.disabled = false;
+  $('phoneAgree').onchange = () => { submit.disabled = !$('phoneAgree').checked; };
+  const result = await new Promise((resolve,reject) => {
+    dialog.oncancel = event => { event.preventDefault(); if (!cancel.disabled) resolve(null); };
+    cancel.onclick = () => resolve(null);
+    submit.onclick = async () => {
+      if (submit.disabled || (task && !$('phoneAgree').checked)) return;
+      cancel.disabled = submit.disabled = true;
+      try {
+        const publicKey = passkeyOptions(options);
+        const key = register ? await navigator.credentials.create({publicKey})
+                             : await navigator.credentials.get({publicKey});
+        const credential = serializeKey(key);
+        const action = register ? 'register' : task ? 'authorize' : 'test';
+        resolve(await api('mobile/finish', {token,credential,action}));
+      } catch (err) {
+        reject(err instanceof DOMException ? new Error('Passkey verification did not finish. Nothing scheduled.') : err);
+      }
+    };
+    dialog.showModal();
+  }).finally(()=>dialog.close());
+  if (!result) return null;
+  if (register && payload) return phoneReview(payload);
+  if (!task) {
+    $('passkeyNote').textContent = register ? 'Passkey created. No task scheduled.' : 'Passkey verified. No task scheduled.';
+    return null;
+  }
+  return result;
+}
+
+$('passkeyTest').onclick = async () => {
+  $('passkeyTest').disabled = true;
+  $('passkeyNote').textContent = '';
+  try { await phoneReview(null); }
+  catch (err) { $('passkeyNote').textContent = err.message; }
+  finally { $('passkeyTest').disabled = false; }
+};
+
 form.onsubmit = async (e) => {
   e.preventDefault();
   if ($('save').disabled) return;
@@ -610,7 +749,7 @@ form.onsubmit = async (e) => {
   $('error').hidden = true;
   try {
     const maxCharge = $('maxCharge').value.trim();
-    const created = await api('tasks', {
+    const payload = {
       keepAwake: String($('keepAwake').checked),
       mode: autoPay ? 'auto_pay' : 'dry_run',
       maxCharge,
@@ -621,7 +760,9 @@ form.onsubmit = async (e) => {
       minutes: $('minutes').value,
       when: $('date').value + ' ' + $('time').value,
       fold: $('fold').value,
-    });
+    };
+    const created = autoPay && serverState?.remote ? await phoneReview(payload) : await api('tasks', payload);
+    if (!created) return;
     filter = 'upcoming';
     resetAwake();
     toast(
@@ -634,7 +775,13 @@ form.onsubmit = async (e) => {
     await load();
     render();
     $('tasks').scrollTop = 0;
+    if (serverState?.remote) $('taskPanel').scrollIntoView();
   } catch (e) {
+    if (serverState?.remote && e instanceof TypeError) {
+      $('error').textContent = 'Connection lost. Check Tasks on the Mac before scheduling again.';
+      $('error').hidden = false;
+      return;
+    }
     if (e.message.includes('maximum charge')) {
       form.querySelector('.safety').open = true;
       $('maxCharge').focus();

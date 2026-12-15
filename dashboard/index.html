@@ -30,6 +30,10 @@
         <h1>Dashboard</h1>
         <span id="today"></span>
       </div>
+      <div class="phone-links" aria-label="Jump to section">
+        <a href="#activeParking">Active</a><a href="#schedule">Schedule</a>
+        <a href="#taskPanel">Tasks</a><a href="#paymentPanel">Payments</a>
+      </div>
       <section class="system card" aria-labelledby="statusTitle">
         <div class="status-heading">
           <h2 id="statusTitle">System Status</h2>
@@ -57,6 +61,13 @@
         </div>
         <p id="powerWarning" role="status" hidden></p>
         <img alt="" src="street.svg" />
+      </section>
+      <section id="activeParking" class="card" aria-labelledby="activeTitle">
+        <div class="status-heading">
+          <h2 id="activeTitle">Active Parking</h2>
+          <span id="activeStatus" role="status">Checking receipts…</span>
+        </div>
+        <div id="stays"></div>
       </section>
       <section class="stats" aria-label="Task statistics">
         <div class="card metric">
@@ -101,7 +112,7 @@
         </div>
       </section>
       <div class="layout">
-        <section class="card setup">
+        <section class="card setup" id="schedule">
           <h2>Schedule Parking</h2>
           <form id="form">
             <label
@@ -172,6 +183,10 @@
             >
             </div>
             <small id="modeHint"></small>
+            <div id="passkeySetup" hidden>
+              <button type="button" id="passkeyTest">Set up or test passkey</button>
+              <small id="passkeyNote" role="status"></small>
+            </div>
             <fieldset id="week" hidden>
               <legend>Repeat on</legend>
               <div id="days"></div>
@@ -202,7 +217,7 @@
           </form>
         </section>
         <div class="right">
-          <section class="card activity">
+          <section class="card activity" id="taskPanel">
             <div class="line">
               <h2>Tasks</h2>
               <button id="refresh" aria-label="Refresh tasks" title="Refresh tasks">
@@ -216,7 +231,7 @@
             </nav>
             <div id="tasks">Loading…</div>
           </section>
-          <section class="card activity payments" aria-labelledby="paymentTitle">
+          <section id="paymentPanel" class="card activity payments" aria-labelledby="paymentTitle">
             <div class="line">
               <h2 id="paymentTitle">Payment History</h2>
               <div class="paid-total">
@@ -287,6 +302,17 @@
       <div class="actions">
         <button id="cancel">Cancel task</button><button id="stop" hidden>Stop series</button
         ><button id="reuse" class="primary">Use again</button>
+      </div>
+    </dialog>
+    <dialog id="phoneReview" aria-labelledby="phoneTitle">
+      <h2 id="phoneTitle"></h2>
+      <dl id="phoneTerms"></dl>
+      <p id="phoneText"></p>
+      <label id="phoneConsent"><input type="checkbox" id="phoneAgree">
+        I checked the vehicle, zone, time and posted parking restrictions.</label>
+      <div class="actions">
+        <button id="phoneCancel">Cancel</button>
+        <button id="phoneConfirm" class="primary"></button>
       </div>
     </dialog>
     <div id="toast" role="status" hidden></div>

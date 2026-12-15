@@ -33,11 +33,11 @@ The dashboard listens only on the loopback interface. It displays saved vehicle 
 
 ### One-time Auto Pay
 
-**Auto Pay can charge real money.** New tasks default to Auto Pay when the local worker is available. Only use Auto Pay for a real parking need when the vehicle, zone and posted restrictions are correct. A supervised live payment succeeded. A [scheduled checkout](validation.md) also succeeded while the Mac was locked.
+**Auto Pay can charge real money.** The desktop defaults to Auto Pay when the local worker is available. Phones open in Dry Run. Only use Auto Pay for a real parking need when the vehicle, zone and posted restrictions are correct. A supervised live payment succeeded. A [scheduled checkout](validation.md) also succeeded while the Mac was locked.
 
 1. Keep the dashboard server running, stay logged in to macOS and keep the Mac awake and online. Close any project Chromium window using the saved profile. Use a unique Passport vehicle nickname and exactly one saved card. The worker uses the single saved card available at execution time.
 2. Enter the task and select **Auto Pay**. This resets Repeat to Never. Enter a positive USD maximum including all fees. Select **Review Auto Pay task**.
-3. Review the macOS dialog. **Authorize once** permits a single real checkout for that task. Cancel or timeout saves nothing. No action is needed at execution. Cancel a pending task in Upcoming to withdraw approval. **Use again** always returns to Dry run.
+3. For [phone approval](#phone-auto-pay), follow the passkey instructions below. On desktop, review the macOS dialog. **Authorize once** permits a single real checkout for that task. Cancel or timeout saves nothing. No action is needed at execution. Cancel a pending task in Upcoming to withdraw approval. **Use again** always returns to Dry run.
 4. The server checks every five seconds. The browser tab can close. In background mode, the worker runs independently of Terminal. An approved task more than two minutes late cannot pay. The worker refuses unexpected screens, missing or multiple cards, unsupported durations, mismatched totals and unresolved prior attempts. It does not change a requested duration to match a different available option.
 5. Check Payment History and Passport. **Paid** requires a matching active session and transaction number. **Unknown** blocks automatic resubmission. Check the provider before using the reconciliation command below. Another phone, account or database is outside the duplicate guard.
 
@@ -324,3 +324,52 @@ The original Keychain service and launchd label are retained so existing credent
 | `~/Library/LaunchAgents/com.parking-scheduler.dashboard.plist` | Optional dashboard service |
 
 Git ignores the local data directory and browser profile. Text logs mask labels containing digits but may show nicknames, task times and zone numbers. Keep local databases, logs and screenshots private. Use the [synthetic capture tool](validation.md#reproduce-the-screenshots) for project images.
+
+## Active Parking
+
+The dashboard shows an estimated countdown from each confirmed local receipt or directly synced Passport record. It uses the Mac clock and the recorded start minute plus the purchased duration. It displays Eastern time, turns amber in the final ten minutes and removes expired stays. Dry runs, unresolved attempts and CSV-only entries cannot start a timer. The app does not continuously query Passport. A changed, extended or externally purchased stay may be missing or outdated. Check Passport before relying on an end time or starting another session.
+
+## Private phone access
+
+Phone access is optional and disabled by default. It requires an awake Mac with the dashboard service running. The phone can view upcoming tasks, activity, payments, Analytics and battery status. It can change Keep Mac Awake, create dry runs and cancel tasks. Remote Auto Pay requires a passkey and explicit confirmation on the phone. Check Tasks before retrying if the phone loses its connection. CSV import and Passport sync remain desktop actions.
+
+### Connect a phone
+
+1. Install Tailscale on the Mac and phone. Sign in with the same personal account. Configure tailnet access so only trusted devices can reach this Mac on port 8443. Review [Serve identity headers](https://tailscale.com/kb/1312/serve) and [Serve commands](https://tailscale.com/kb/1242/tailscale-serve). HTTPS must be enabled. Review the machine name before requesting its certificate.
+2. Run `tailscale status --json` locally to find the Mac's Self.DNSName and the owner's LoginName. Keep the output private. Use the DNS name without its trailing dot. Check `tailscale serve status` for conflicting routes first. Keep the desktop port 8765 private.
+3. From the project root, substitute the actual host and account for the fictional values below. The dashboard checks the owner-only configuration while running. Confirm that the bridge is listening on loopback and rejects requests without identity before starting the proxy.
+
+```bash
+.venv/bin/python -m dashboard.mobile enable mac.example.ts.net:8443 driver@example.org
+curl -i http://127.0.0.1:8766/api/tasks
+```
+
+Expect HTTP 403. If the port is unavailable or the request succeeds, stop and check the dashboard service and local port ownership. Use only Tailscale Serve with the dedicated bridge. Never use Funnel or forward port 8765.
+
+```bash
+tailscale serve --bg --https=8443 http://127.0.0.1:8766
+tailscale serve status
+```
+
+4. With Tailscale connected on the phone, open the private HTTPS URL from Serve. Look for **Private remote**. Check the displayed time and create a **Dry Run** several minutes ahead. Verify the same task on the Mac, cancel it from the phone and confirm the cancellation on the Mac. Do not authorize a real payment for this check.
+
+### Phone Auto Pay
+
+On the private HTTPS dashboard, go to **Schedule → Set up or test passkey**. Select **Create passkey** and save it in your password manager. The first registration from the allowed Tailscale account sets the one accepted passkey. Keep the account and all signed-in devices secure. Select the setup button again, then **Verify passkey** to test without scheduling a task. No payment or Mac dialog is involved in either step.
+
+To schedule a real purchase, select **Auto Pay**, enter a positive maximum including fees and tap **Review Auto Pay task**. Check the zone, vehicle, Eastern start time, duration, Keep Awake selection and maximum. Confirm the posted restrictions and select **Authorize & Schedule**. Verify with the passkey on your phone. Look for the task in **Upcoming**. An interrupted connection after confirmation can leave a saved task. Refresh Tasks before retrying.
+
+The passkey is used only at scheduling time. The Mac must stay logged in, awake, online and running the dashboard service. You may close the phone browser once the task is saved. Disabling phone access does not cancel authorized tasks. If the passkey is lost, disable phone access before recovering the credential. The phone interface cannot replace a registered key.
+
+### Troubleshoot the Mac connection
+
+If Tailscale is installed but the Mac still reports **Disconnected**, check **System Settings → General → Login Items & Extensions → Network Extensions**. Allow the Tailscale extension and the VPN configuration, then finish signing in. See the [macOS authorization guide](https://tailscale.com/docs/concepts/macos-sysext). If the standalone client has no command in your shell, use the [built-in Tailscale CLI](https://tailscale.com/docs/reference/tailscale-cli?tab=macos) at `/Applications/Tailscale.app/Contents/MacOS/Tailscale`.
+
+### Disconnect
+
+```bash
+.venv/bin/python -m dashboard.mobile disable
+tailscale serve --bg --https=8443 http://127.0.0.1:8766 off
+```
+
+Disabling access blocks new mobile requests. Tasks already scheduled on the Mac remain in effect.

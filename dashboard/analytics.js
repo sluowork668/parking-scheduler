@@ -321,6 +321,7 @@ async function load() {
     const data=await api('analytics');
     const firstLoad=!today;
     today=data.today;
+    $('sync').hidden=$('importOpen').hidden=Boolean(data.remote);
     if (!syncing) {
       $('sync').disabled=false;
       $('syncState').textContent=syncNote+(data.lastSync ? 'Last synced '+new Date(data.lastSync).toLocaleString('en-US',{timeZone:'America/New_York'})+' ET' : 'No previous Passport sync');
@@ -331,7 +332,8 @@ async function load() {
       $('from').value=receipts.at(-1)?.day||today;
       $('to').value=today;
     }
-    $('connection').textContent='Local analytics';
+    document.body.classList.toggle('remote', Boolean(data.remote));
+    $('connection').textContent=data.remote ? 'Private remote' : 'Local analytics';
     document.querySelector('.local').classList.remove('offline');
     render();
   } catch {

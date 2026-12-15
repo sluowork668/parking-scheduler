@@ -114,3 +114,33 @@ def test_dashboard_payment_history(tmp_path):
         finally:
             server.shutdown()
             thread.join()
+
+
+def test_receipt_countdown(tmp_path):
+    with Dashboard(tmp_path / "tasks.sqlite", port=0) as server, sync_playwright() as pw:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        browser = pw.chromium.launch()
+        try:
+            tab = browser.new_page(viewport={"width": 360, "height": 800})
+            tab.clock.install()
+            tab.goto("http://" + server.address)
+            expect(tab.locator("#activeStatus")).to_contain_text("No active stay")
+            tab.evaluate("""() => {
+              const r = {zone:'4102', minutes:15, cents:105, recordedAt:'2026-01-01T04:55:24Z', outcome:'paid'};
+              paymentData = {payments:[r,{...r, imported:true},{...r, outcome:'blocked'}]};
+              serverState.checkedAt='2026-01-01T05:09:56Z';
+              updateSpending();
+            }""")
+            expect(tab.locator(".stay")).to_have_count(1)
+            expect(tab.locator(".stay")).to_contain_text("Zone 4102 · $1.05")
+            expect(tab.locator(".stay")).to_contain_text("Jan 1")
+            expect(tab.locator(".ending")).to_be_visible()
+            tab.clock.fast_forward(5500)
+            expect(tab.locator(".stay")).to_have_count(0)
+            tab.evaluate("paymentData=null;updateSpending()")
+            expect(tab.locator("#activeStatus")).to_contain_text("unavailable")
+        finally:
+            browser.close()
+            server.shutdown()
+            thread.join()

@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Added a receipt-based Active Parking countdown and phone navigation shortcuts.
+- Added an optional private phone bridge with an explicit login allowlist. One-time Auto Pay can be authorized on the phone with a passkey. Setup and testing do not schedule a task.
+
 ## v0.4.0 — Parking Analytics & History Import
 
 Released December 15, 2026

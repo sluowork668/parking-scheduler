@@ -6,7 +6,7 @@ import os
 import sqlite3
 import webbrowser
 from threading import Event, Thread
-from auto_pay import approve_once, serve_payments
+from auto_pay import approve_once, serve_payments, validate_terms
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -14,7 +14,7 @@ from urllib.request import urlopen
 from urllib.parse import unquote
 from zoneinfo import ZoneInfo
 
-from dashboard import passport_sync
+from dashboard import mobile, passport_sync
 from dashboard.power import PowerManager
 from scheduling.activity import timeline
 from scheduling.analytics import import_history
@@ -51,6 +51,7 @@ class Dashboard(ThreadingHTTPServer):
     def __init__(self, database=DEFAULT_DATABASE, port=PORT, *, enable_payments=False):
         self.enable_payments = enable_payments
         self.worker = None
+        self.bridge = None
         self.background = False
         self.store = TaskStore(database)
         self.history = PaymentHistory(history_path(database))
@@ -63,13 +64,23 @@ class Dashboard(ThreadingHTTPServer):
         if self.background and self.worker is not None and not self.worker.is_alive():
             raise RuntimeError("Dashboard worker exited.")
         self.power.tick()
+        if self.bridge:
+            self.bridge.refresh()
 
     def server_close(self):
+        if self.bridge:
+            self.bridge.close()
         self.power.close()
         super().server_close()
 
 
 class Handler(BaseHTTPRequestHandler):
+    remote = False
+
+    @property
+    def desktop(self):
+        return self.server
+
     def log_message(self, *args):
         pass
 
@@ -86,31 +97,31 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(payload)
 
     def do_GET(self):
-        if self.headers.get("Host") != self.server.address:
+        if not self.remote and self.headers.get("Host") != self.desktop.address:
             return self.reply(403, {})
         if self.path == "/api/service":
             return self.reply(200, dict(name=SERVICE_LABEL,
-                                        pid=os.getpid(), online=self.server.auto_pay_available,
-                                        background=self.server.background))
+                                        pid=os.getpid(), online=self.desktop.auto_pay_available,
+                                        background=self.desktop.background))
         if self.path == "/api/power":
-            self.server.power.tick()
-            return self.reply(200, self.server.power.snapshot())
+            self.desktop.power.tick()
+            return self.reply(200, self.desktop.power.snapshot())
         if self.path == "/api/analytics":
             try:
-                data = self.server.history.read(analytics=True)
-                return self.reply(200, dict(today=datetime.now(ZoneInfo(DEFAULT_TIMEZONE)).date().isoformat(),
-                                            lastSync=passport_sync.last_sync(self.server.history.path),
+                data = self.desktop.history.read(analytics=True)
+                return self.reply(200, dict(remote=self.remote, today=datetime.now(ZoneInfo(DEFAULT_TIMEZONE)).date().isoformat(),
+                                            lastSync=passport_sync.last_sync(self.desktop.history.path),
                                             receipts=[r for r in data["payments"] if r["outcome"] == "paid"]))
             except (sqlite3.Error, OSError, ValueError):
                 return self.reply(503, {"error": "Analytics unavailable."})
         if self.path == "/api/payment-history":
             try:
-                return self.reply(200, self.server.history.read())
+                return self.reply(200, self.desktop.history.read())
             except (sqlite3.Error, OSError):
                 return self.reply(503, {"error": "Payment history unavailable."})
         if self.path.startswith("/api/activity/"):
             try:
-                task, events = self.server.store.activity(unquote(self.path[len("/api/activity/"):]))
+                task, events = self.desktop.store.activity(unquote(self.path[len("/api/activity/"):]))
             except TaskNotFound:
                 return self.reply(404, {"error": "Task not found."})
             except sqlite3.Error:
@@ -119,12 +130,12 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/tasks":
             now = datetime.now(ZoneInfo(DEFAULT_TIMEZONE))
             try:
-                tasks = self.server.store.list_tasks()
+                tasks = self.desktop.store.list_tasks()
             except sqlite3.Error:
                 return self.reply(503, {"error": "Could not load the task database."})
-            return self.reply(200, {"tasks": [public_task(t) for t in tasks], "autoPayAvailable": self.server.auto_pay_available,
-                                    "background": self.server.background,
-                                    "schedulerOnline": bool(self.server.worker and self.server.worker.is_alive()),
+            return self.reply(200, {"remote": self.remote, "tasks": [public_task(t) for t in tasks], "autoPayAvailable": self.desktop.auto_pay_available,
+                                    "background": self.desktop.background,
+                                    "schedulerOnline": bool(self.desktop.worker and self.desktop.worker.is_alive()),
                                     "checkedAt": now.isoformat(),
                                     "today": now.date().isoformat(), "hour": now.hour})
         name = "index.html" if self.path == "/" else self.path[1:]
@@ -133,28 +144,45 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(404, {})
 
     def do_POST(self):
-        host = self.server.address
-        if (self.headers.get("Host") != host or self.headers.get("Origin") != "http://" + host
-                or self.headers.get_content_type() != "application/json"):
+        host = self.desktop.address
+        if (self.headers.get_content_type() != "application/json" or
+                (not self.remote and (self.headers.get("Host") != host or
+                                      self.headers.get("Origin") != "http://" + host))):
             return self.reply(403, {"error": "Open the dashboard on this Mac."})
         try:
             length = int(self.headers.get("Content-Length", "0"))
             importing = self.path in ("/api/history/preview", "/api/history/import")
-            if not 0 < length <= (4 * 1024 * 1024 if importing else 4096):
+            limit = 65536 if self.remote and self.path == "/api/mobile/finish" else 4096
+            if not 0 < length <= (4 * 1024 * 1024 if importing else limit):
                 raise ValueError
             data = json.loads(self.rfile.read(length))
             if not isinstance(data, dict) or not all(isinstance(v, str) for v in data.values()):
                 raise ValueError
-            if self.path == "/api/history/sync" and self.server.enable_payments:
+            if self.path == "/api/history/sync" and self.desktop.enable_payments:
                 return self.reply(200, passport_sync.sync(self.server))
             if importing:
-                return self.reply(200, import_history(self.server.history.path, data["csv"],
+                return self.reply(200, import_history(self.desktop.history.path, data["csv"],
                                                      commit=self.path == "/api/history/import"))
             if self.path == "/api/power":
-                self.server.power.set_manual(data["mode"], data.get("minutes", ""), data.get("target"))
-                self.server.power.tick(force=True)
-                return self.reply(200, self.server.power.snapshot())
-            if self.path == "/api/tasks":
+                self.desktop.power.set_manual(data["mode"], data.get("minutes", ""), data.get("target"))
+                self.desktop.power.tick(force=True)
+                return self.reply(200, self.desktop.power.snapshot())
+            if self.remote and self.path == "/api/mobile/passkey":
+                return self.reply(200, self.server.approval.begin())
+            if self.remote and self.path == "/api/mobile/finish":
+                task = self.server.approval.finish(data)
+                if task is None:
+                    return self.reply(200, {"verified": True})
+                if self.server.current() != self.server.settings or not self.desktop.auto_pay_available:
+                    raise SchedulingError("Mobile Auto Pay unavailable. Nothing scheduled.")
+                if self.desktop.history.unresolved():
+                    raise SchedulingError("Check your unresolved Passport payment before scheduling.")
+                self.desktop.power.schedule(task)
+                return self.reply(200, public_task(task))
+            review = self.remote and self.path == "/api/mobile/review"
+            if self.path == "/api/tasks" or review:
+                if review and data.get("mode") != "auto_pay":
+                    raise SchedulingError("Select Auto Pay before reviewing.")
                 pattern = data.get("repeat", "never")
                 if pattern == "weekly":
                     days = str(datetime.strptime(data["when"], "%Y-%m-%d %H:%M").weekday())
@@ -173,17 +201,25 @@ class Handler(BaseHTTPRequestHandler):
                     raise SchedulingError("Invalid Keep Awake selection.")
                 task = replace(task, keep_awake=data.get("keepAwake") == "true")
                 if data.get("mode", "dry_run") == "auto_pay":
-                    if not self.server.auto_pay_available:
+                    if not self.desktop.auto_pay_available:
                         raise SchedulingError("Auto Pay worker unavailable.")
-                    if self.server.history.unresolved():
+                    if self.desktop.history.unresolved():
                         raise SchedulingError("Check your unresolved Passport payment before scheduling.")
+                    if self.remote:
+                        if not review:
+                            raise SchedulingError("Review and authorize this task with a passkey first.")
+                        validate_terms(task)
+                        result = self.server.approval.begin(task)
+                        if not result["register"]:
+                            result["task"] = public_task(task)
+                        return self.reply(200, result)
                     task = approve_once(task)
                 elif data.get("mode", "dry_run") != "dry_run":
                     raise SchedulingError("Unknown payment mode.")
-                self.server.power.schedule(task)
+                self.desktop.power.schedule(task)
             elif self.path == "/api/cancel":
-                task = self.server.store.cancel(data["id"], stop_series=data.get("scope") == "series")
-                self.server.power.tick(force=True)
+                task = self.desktop.store.cancel(data["id"], stop_series=data.get("scope") == "series")
+                self.desktop.power.tick(force=True)
             else:
                 return self.reply(404, {})
         except SchedulingError as error:
@@ -193,6 +229,27 @@ class Handler(BaseHTTPRequestHandler):
         except sqlite3.Error:
             return self.reply(503, {"error": "Could not save changes. Refresh the task list."})
         self.reply(200, public_task(task))
+
+
+class PhoneHandler(Handler):
+    remote = True
+
+    @property
+    def desktop(self):
+        return self.server.desktop
+
+    def dispatch(self, method):
+        bridge = self.server
+        if (bridge.settings != bridge.current() or
+                not mobile.allowed(self.headers, self.command, self.path, bridge.settings)):
+            return self.reply(403, {"error": "Private access required."})
+        return method()
+
+    def do_GET(self):
+        self.dispatch(super().do_GET)
+
+    def do_POST(self):
+        self.dispatch(super().do_POST)
 
 
 def main(*, background=False):
@@ -214,6 +271,7 @@ def main(*, background=False):
     with server:
         print(f"Parking Scheduler is running at {url}", flush=True)
         server.background = background
+        server.bridge = mobile.Bridge(server, PhoneHandler)
         if not background:
             print("Keep this window open. Press Control-C to close the dashboard.")
         stop = Event()

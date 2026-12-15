@@ -121,6 +121,8 @@ def _records(db, tables):
 
 def paid_rows(db, tables, analytics=False):
     rows = []
+    synced = ({r[0] for r in db.execute("SELECT token FROM sync_coverage")}
+              if "sync_coverage" in tables else set())
     for token, (item, source) in _records(db, tables).items():
         zone, stamp, minutes, parking, convenience, cents, name = item
         row = dict(zone=zone, recordedAt=stamp, minutes=minutes, parking=parking,
@@ -130,6 +132,7 @@ def paid_rows(db, tables, analytics=False):
             row.update(token=token, source=source, name=name, start=local.isoformat(timespec="seconds"))
         elif source == "Imported":
             row["imported"] = True
+            row["synced"] = token in synced
         rows.append(row)
     return sorted(rows, key=lambda r: r["recordedAt"], reverse=True)
 

@@ -31,11 +31,15 @@ def _binding(task):
     return hashlib.sha256(json.dumps(terms).encode()).hexdigest()
 
 
-def approve_once(task):
+def validate_terms(task):
     if task.repeat_days or task.series_id or not task.max_charge_cents:
         raise SchedulingError("Auto Pay requires a one-time task and a positive maximum charge.")
     if not task.vehicle.isprintable():
         raise SchedulingError("Check the vehicle label.")
+
+
+def approve_once(task):
+    validate_terms(task)
     message = (
         f"Zone {task.zone_number} · {task.vehicle}\n"
         f"{task.local_time():%b %d, %Y at %I:%M %p %Z} · {task.duration_minutes} minutes\n"

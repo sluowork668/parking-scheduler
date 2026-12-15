@@ -6,7 +6,7 @@ A local macOS app that schedules one-time [Passport Parking](https://park.passpo
 
 Use Dry Run to rehearse a schedule without paying. Recurring tasks support simulations only. The dashboard and command line share the same SQLite task database. [See the latest changes](CHANGELOG.md).
 
-**The dashboard opens in Auto Pay mode when enabled.** [Auto Pay](docs/guide.md#one-time-auto-pay) can start parking and charge a saved card for one explicitly authorized task. The Mac must stay awake and the dashboard server must stay running. No second prompt appears at execution. The [supervised checkout](docs/guide.md#supervised-one-time-checkout) has been tested on Passport. A scheduled payment also succeeded on a locked, awake Mac. The original receipt was verified separately after a location parsing fix.
+**The desktop opens in Auto Pay when enabled. Phones open in Dry Run.** [Auto Pay](docs/guide.md#one-time-auto-pay) can start parking and charge a saved card for one explicitly authorized task. The Mac must stay awake and the dashboard server must stay running. No second prompt appears at execution. The [supervised checkout](docs/guide.md#supervised-one-time-checkout) has been tested on Passport. A scheduled payment also succeeded on a locked, awake Mac. The original receipt was verified separately after a location parsing fix.
 
 ![Parking Scheduler dashboard with system status, task statistics and spending using demo data](docs/images/dashboard.png)
 
@@ -34,7 +34,9 @@ To try a dry run, choose **Payment Mode → Dry Run** and create a task a few mi
 | Feature | Behavior |
 | --- | --- |
 | [Dashboard background service](docs/guide.md#dashboard-background-service) | Starts at login and recovers after an unexpected exit without an open Terminal window |
-| One-time Auto Pay | Native macOS authorization at creation, a required fee cap and receipt matching after submission |
+| One-time Auto Pay | Native Mac or phone passkey authorization at creation, a required fee cap and receipt matching after submission |
+| [Active Parking](docs/guide.md#active-parking) | Local countdown from confirmed or synced receipts, including an expiry warning |
+| [Private phone access](docs/guide.md#private-phone-access) | Optional Tailscale Serve connection with an owner allowlist and [passkey confirmation](docs/guide.md#phone-auto-pay) for real charges |
 | Calendar scheduling | One-time, daily, weekday, weekly and custom schedules with a preview of the next dates |
 | Recurring tasks | **Skip once** advances one date. **Stop series** preserves previous results. |
 | [Payment History](docs/guide.md#payment-history) | Local and imported receipts, itemized fees and a separate simulation view |
@@ -103,7 +105,7 @@ python -m pytest -q
 python -m tools.payment_demo
 ```
 
-**300 tests passed** locally on macOS with Python 3.13. The offline suite uses temporary databases, browser fixtures, local HTTP and simulated credentials. It covers DST transitions, concurrent claims, crash recovery, payment boundaries, notifications and dashboard interactions.
+**304 tests passed** locally on macOS with Python 3.13. The offline suite uses temporary databases, browser fixtures, local HTTP and simulated credentials. It covers DST transitions, concurrent claims, crash recovery, payment boundaries, notifications and dashboard interactions.
 
 [Validation notes](docs/validation.md) distinguish automated coverage from live checks. [The user guide](docs/guide.md) covers setup, the CLI, scheduler troubleshooting, Keychain access and safe browser tests.
 
@@ -113,6 +115,6 @@ python -m tools.payment_demo
 2. Investigate why a saved session can be rejected after a browser restart.
 3. Verify service startup after a fresh macOS login and confirm Keychain access in that session.
 
-Future priorities include refund tracking and **mobile remote control**. See the [product and engineering roadmap](docs/roadmap.md) for proposed features and technology options.
+Future priorities include phone validation, task editing and expiry reminders. See the [product and engineering roadmap](docs/roadmap.md) for proposed features and technology options.
 
 Existing dry runs never authorize charges. This independent project is not affiliated with Passport.

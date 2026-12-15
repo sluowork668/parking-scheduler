@@ -2,7 +2,7 @@
 
 [Overview](../README.md) · [Architecture](architecture.md)
 
-These are proposals for future releases. The dashboard defaults to Auto Pay when available. The CLI defaults to Dry Run. One-time Auto Pay requires explicit authorization at creation. Recurring tasks remain simulations.
+The desktop defaults to Auto Pay when available. The phone and CLI default to Dry Run. One-time Auto Pay requires explicit authorization at creation. Recurring tasks remain simulations.
 
 ## Product priorities
 
@@ -12,14 +12,23 @@ Phase 1 includes [local analytics](guide.md#parking-analytics), date filters, zo
 
 ### 2. Mobile remote control
 
-- Start with a phone view of upcoming tasks, results and the last time the scheduler checked in. Show when the Mac is unavailable.
-- Add authenticated actions to create, cancel or skip tasks. Confirm that the scheduler received a change before showing it as applied.
-- Keep the desktop API private. Evaluate a secure remote connection or a separate authenticated service. A phone interface alone cannot run tasks while the Mac is off.
-- If execution must continue independently of the Mac, evaluate an always-on host or a managed scheduler and worker. Plan credential storage and duplicate prevention before moving execution.
+The [private phone bridge](guide.md#private-phone-access) supports passkey authorization. An iPhone test confirmed task creation and cancellation from the Mac. The task was canceled before execution. Follow up with connection recovery tests and verify the full payment flow during a future authorized parking session.
 
 ### 3. Everyday use
 
-Prioritize active parking with remaining time. Follow up with task editing, expiry reminders, a calendar and suggestions based on past visits.
+Active Parking now estimates remaining time from saved receipts. Follow up with task editing, expiry reminders, a calendar and suggestions based on past visits.
+
+## Future availability options
+
+Both options are proposals. Today the Mac must be awake to receive a task and execute it. Keep Mac Awake prevents idle sleep after the Mac receives a request.
+
+### Remote Wake
+
+Explore waking a sleeping Mac from the phone before scheduling. Test hardware support, power source, network conditions and whether a trusted always-on device on the local network is required. Show the Mac's connection status and confirm the dashboard has saved the task before reporting success. Treat shutdown as a separate case.
+
+### Cloud Deployment
+
+Evaluate a hosted dashboard, persistent task store and scheduled worker so the phone can create tasks and the worker can execute them while the Mac sleeps or is powered off. Assess hosting costs, browser and sign-in compatibility, secure credential storage and passkey enrollment. Keep one authoritative executor per task, enforce payment limits and prevent duplicate charges across retries and migration. Test with dry runs before enabling live checkout.
 
 ## Other ideas
 

@@ -74,7 +74,7 @@ The log stores no card information, raw page text or license plates. Protection 
 
 ## Dashboard Auto Pay
 
-The local dashboard starts a separate worker. Only a new, one-time task with a positive cap and an explicit native macOS authorization receives a binding to its ID, zone, vehicle, time, duration and cap. The binding detects edits within the trusted local store. It cannot protect against someone with write access to the code or database. The worker and the launch agent use the same file lock and claim disjoint sets of tasks. A simulated clock cannot authorize a payment.
+The local dashboard starts a separate worker. Only a new, one-time task with a positive cap and explicit macOS or phone passkey authorization receives a binding to its ID, zone, vehicle, time, duration and cap. The binding detects edits within the trusted local store. It cannot protect against someone with write access to the code or database. The worker and the launch agent use the same file lock and claim disjoint sets of tasks. A simulated clock cannot authorize a payment.
 
 The worker selects the requested duration through Choose Stay and requires one saved card. Both checkout paths pin the current confirmation, reserve the attempt and recheck the quote. The [receipt reader](../payment_receipt.py) checks the Passport origin, active session, transaction number, vehicle, zone, timestamps and itemized fees. It ignores payment method rows. An exact replay is idempotent. An ambiguous result remains unresolved.
 
@@ -118,3 +118,9 @@ Only the confirmed receipt table contributes to spending. Receipt references and
 | [Passport](../passport.py), [login](../login.py) and [session recovery](../session_login.py) | Browser profile, sign-in detection and Keychain fallback |
 | [Parking](../parking.py) and [browser executor](../browser_executor.py) | Page recognition, selection and prepayment checks |
 | [Tests](../tests/) | Offline unit, integration and browser tests |
+
+## Optional phone bridge
+
+The desktop listener retains its loopback host and HTTP origin checks. A separate loopback listener on port 8766 starts only with a private configuration file. It checks the exact HTTPS host, [Tailscale Serve identity](https://tailscale.com/kb/1312/serve), method, endpoint and write origin before sharing the desktop task store and power manager. The proxy must strip client-supplied identity headers. Local processes are trusted, as on the desktop. The login allowlist identifies one user and can include several of that user's devices. Use tailnet access rules for device restrictions. Remote approval uses the same spending limits and execution checks. Mobile access cannot run the scheduler while the Mac is asleep.
+
+The bridge pins one WebAuthn public credential to the exact HTTPS origin and allowed login in a private SQLite database. First enrollment trusts the allowed Serve account and local processes on the Mac. A synced passkey can also be available on other devices. Enrollment and test challenges carry no payable task. Each payment review stores the validated task in memory under a fresh challenge for two minutes. The server consumes it once, verifies the signature, origin, relying party and user verification, then checks worker availability and unresolved attempts again. The final request cannot change payment terms. The desktop keeps its native dialog.
