@@ -10,9 +10,15 @@ Use Dry Run to rehearse a schedule without paying. Recurring tasks support simul
 
 ![Parking Scheduler dashboard with system status, task statistics and spending using demo data](docs/images/dashboard.png)
 
-*Demo data generated in a temporary database. Viewing saved data works offline. Sync Passport and live checkout require sign-in.
+*Demo data generated in a temporary database. Viewing saved data works offline. Sync Passport and live checkout require sign-in.*
 
-![Parking Analytics with synthetic spending and fee breakdowns](docs/images/analytics.png)*
+![Parking Analytics with synthetic spending and fee breakdowns](docs/images/analytics.png)
+
+## Project status
+
+As of December 16, 2026, this development phase is complete. The latest release is **v0.5.0**. The matching iPhone Home Screen icon is available on the main branch. Opening it successfully connected a disconnected iPhone through [Tailscale VPN On Demand](docs/guide.md#iphone-on-demand-connection).
+
+[Phone testing](docs/validation.md#iphone-validation) confirmed passkey authorization and cross-device cancellation. The test task was canceled before execution. A full mobile-authorized purchase and receipt check remain unverified.
 
 ## Quick start
 
@@ -115,6 +121,6 @@ python -m tools.payment_demo
 2. Investigate why a saved session can be rejected after a browser restart.
 3. Verify service startup after a fresh macOS login and confirm Keychain access in that session.
 
-Future priorities include phone validation, task editing and expiry reminders. See the [product and engineering roadmap](docs/roadmap.md) for proposed features and technology options.
+See the [roadmap](docs/roadmap.md) for task editing, expiry reminders, Remote Wake, Cloud Deployment and deferred analytics features.
 
 Existing dry runs never authorize charges. This independent project is not affiliated with Passport.

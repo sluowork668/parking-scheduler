@@ -12,7 +12,11 @@ Phase 1 includes [local analytics](guide.md#parking-analytics), date filters, zo
 
 ### 2. Mobile remote control
 
-The [private phone bridge](guide.md#private-phone-access) supports passkey authorization. An iPhone test confirmed task creation and cancellation from the Mac. The task was canceled before execution. Follow up with connection recovery tests and verify the full payment flow during a future authorized parking session.
+[iPhone testing](validation.md#iphone-validation) confirmed on-demand connection, mobile authorization and cross-device cancellation. When development resumes, prioritize these checks.
+
+- Verify a mobile-authorized payment and automatic receipt matching during a real parking session.
+- Test recovery after switching networks or losing connectivity during submission. Check saved tasks before retrying.
+- Investigate whether iOS Shortcuts can detect closing the Home Screen web app and optionally disconnect Tailscale. Check for other active connections and unfinished requests before considering automation.
 
 ### 3. Everyday use
 

@@ -54,6 +54,16 @@ These checks do not exercise real charges, saved cards or Passport receipts.
 | Parse a previously confirmed live session | Verified read-only against Passport. Replaying the same reference twice in a temporary ledger produced one receipt. |
 | Scheduled Auto Pay with live credentials | One scheduled purchase succeeded while the Mac was locked. A parenthetical street description initially prevented receipt matching. A read-only check using the corrected parser verified the original transaction and fees. No additional payment was submitted. |
 
+## iPhone validation
+
+| Check | Observed result |
+| --- | --- |
+| Home Screen launch | The iPhone displayed the same car artwork as the Mac shortcut. |
+| VPN On Demand | After manually disconnecting Tailscale on the iPhone, tapping the car icon reconnected it and opened the dashboard. Automatic disconnection on exit was not verified. |
+| Mobile approval | A passkey-authorized one-time task appeared on the Mac. Canceling it on the Mac removed it from Upcoming on the phone after refresh. No payment was attempted. |
+
+The next live check can wait for a genuine parking need. Verify the scheduled charge, receipt matching and a single ledger entry for a mobile-authorized task.
+
 ## Local background checks
 
 The per-user dashboard LaunchAgent served the local dashboard without a Terminal window. After a controlled termination, launchd started a replacement process. The local status endpoint and launchd reported the same new process ID. A separate dry run agent remained installed. A fresh login and a live payment under the new service still need verification.

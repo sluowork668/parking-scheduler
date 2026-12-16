@@ -353,6 +353,12 @@ tailscale serve status
 
 4. With Tailscale connected on the phone, open the private HTTPS URL from Serve. Look for **Private remote**. Check the displayed time and create a **Dry Run** several minutes ahead. Verify the same task on the Mac, cancel it from the phone and confirm the cancellation on the Mac. Do not authorize a real payment for this check.
 
+### iPhone on-demand connection
+
+Keep Tailscale connected on the Mac. In Safari, open the private dashboard and choose **Share → Add to Home Screen**. In the iPhone Tailscale app, open the profile menu and select **VPN On Demand**. Set Wi-Fi and Cellular to **Do Nothing**, then enable MagicDNS hostname matching. See [Tailscale's connection rules](https://tailscale.com/docs/features/client/ios-vpn-on-demand).
+
+To test without scheduling anything, disconnect Tailscale on the iPhone and tap the car icon. Confirm that the dashboard loads with **Private remote**. Visiting a matching `.ts.net` address triggers the connection. Closing the web app does not guarantee disconnection. Disconnect manually if desired. This does not wake a sleeping Mac.
+
 ### Phone Auto Pay
 
 On the private HTTPS dashboard, go to **Schedule → Set up or test passkey**. Select **Create passkey** and save it in your password manager. The first registration from the allowed Tailscale account sets the one accepted passkey. Keep the account and all signed-in devices secure. Select the setup button again, then **Verify passkey** to test without scheduling a task. No payment or Mac dialog is involved in either step.
