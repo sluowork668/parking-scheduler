@@ -6,19 +6,40 @@ The desktop defaults to Auto Pay when available. The phone and CLI default to Dr
 
 ## Product priorities
 
-### 1. Parking expense analysis
+### Proposed next phase — Multi-platform parking
+
+The first milestone targets four parking services in one dashboard. Passport Parking is the only integration available today. The proposed order for the next three integrations is based on what each needs us to verify.
+
+| Parking service | Status | First step |
+| --- | --- | --- |
+| [Passport Parking](https://park.passportparking.com/) | Supported | Use the existing workflow as the reference and preserve saved tasks, approvals and receipt history. |
+| [ParkBoston](https://www.boston.gov/departments/parking-clerk/parkboston) | First planned integration | Compare the city's Passport-powered checkout and Parker History with the existing integration. Check whether the two services share receipts. |
+| [ParkMobile](https://support.parkmobile.io/hc/en-us/articles/36854907118747-FREQUENTLY-ASKED-QUESTIONS) | Second planned integration | Test the mobile web flow for zone selection, duration rules, saved vehicles, payment confirmation and receipts. |
+| [PayByPhone](https://www.paybyphone.com/drivers/how-it-works) | Third planned integration | Map location numbers to parking sessions and check when checkout requires a card security code. Require user interaction when needed. |
+
+#### Shared workflow
+
+Let users choose a parking service when scheduling a stay. Reuse scheduling, phone authorization, Keep Awake, activity logs and spending reports. Keep existing tasks tied to Passport Parking. Show the selected service in the review screen and bind it to the payment authorization so a task cannot switch providers after approval.
+
+- Check each provider's automation terms, supported APIs, web checkout and sign-in requirements. Track history import, price lookup and unattended payment as separate capabilities.
+- Use a provider adapter for authentication, zone and vehicle selection, duration rules, fees, checkout and receipt verification. Stop for interactive verification or an uncertain payment outcome.
+- Start with read-only history and quote checks. Test for overlapping zone numbers and duplicate receipts across branded services before combining spending reports. Verify spending limits and duplicate payment protection before enabling Auto Pay.
+
+## Other product priorities
+
+### Parking expense analysis
 
 Phase 1 includes [local analytics](guide.md#parking-analytics), date filters, zone details, fee breakdowns and CSV import and export. Phase 2 is deferred. Revisit monthly budgets, 80% and 100% alerts, personalized spending insights, annual reports, vehicle breakdowns, refunds, discounts and net spending. Keep original receipts separate from adjustments.
 
-### 2. Mobile remote control
+### Mobile remote control
 
-[iPhone testing](validation.md#iphone-validation) confirmed on-demand connection, mobile authorization and cross-device cancellation. When development resumes, prioritize these checks.
+[iPhone testing](validation.md#iphone-validation) confirmed on-demand connection, mobile authorization and cross-device cancellation. Remaining checks include the following.
 
 - Verify a mobile-authorized payment and automatic receipt matching during a real parking session.
 - Test recovery after switching networks or losing connectivity during submission. Check saved tasks before retrying.
 - Investigate whether iOS Shortcuts can detect closing the Home Screen web app and optionally disconnect Tailscale. Check for other active connections and unfinished requests before considering automation.
 
-### 3. Everyday use
+### Everyday use
 
 Active Parking now estimates remaining time from saved receipts. Follow up with task editing, expiry reminders, a calendar and suggestions based on past visits.
 
